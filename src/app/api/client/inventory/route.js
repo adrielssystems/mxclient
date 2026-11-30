@@ -34,6 +34,7 @@ export async function GET(request) {
 
         const whereClause = auctionsSql`
             WHERE (v.status = 'active' OR v.status IS NULL)
+              AND (v.auction_end_date IS NULL OR v.auction_end_date > CURRENT_TIMESTAMP)
               ${searchCondition}
               ${makeCondition}
               ${modelCondition}
@@ -55,12 +56,18 @@ export async function GET(request) {
                     v.auction_end_date, v.primary_image_url, v.additional_image_urls, v.created_at
                 FROM adesa_inventory v
                 ${whereClause}
-                ORDER BY v.created_at DESC
+                ORDER BY
+                    (CASE WHEN COALESCE(v.current_high_bid, 0) > 0 THEN 0 ELSE 1 END) ASC,
+                    v.auction_end_date ASC NULLS LAST,
+                    COALESCE(v.current_high_bid, v.buy_now_price, v.starting_bid, 0) DESC,
+                    v.created_at DESC
                 LIMIT ${limit} OFFSET ${offset}
             `,
             auctionsSql`
                 SELECT DISTINCT make_name, COUNT(*) as count
                 FROM adesa_inventory
+                WHERE (status = 'active' OR status IS NULL)
+                  AND (auction_end_date IS NULL OR auction_end_date > CURRENT_TIMESTAMP)
                 GROUP BY make_name
                 ORDER BY count DESC
                 LIMIT 20

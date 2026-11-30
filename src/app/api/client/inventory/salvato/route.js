@@ -263,6 +263,14 @@ export async function GET(request) {
       normalized = normalized.filter((v) => (v.currentHighBid || 0) <= maxPrice);
     }
 
+    // Exclude closed/expired lots (SOLD or past auctionEndDate)
+    const nowMs = Date.now();
+    normalized = normalized.filter((v) => {
+      if (String(v.auctionStatus || "").toUpperCase() === "SOLD") return false;
+      if (v.auctionEndDate && v.auctionEndDate.getTime() <= nowMs) return false;
+      return true;
+    });
+
     // Sort
     if (sort === "price_asc") {
       normalized.sort((a, b) => (a.currentHighBid || 0) - (b.currentHighBid || 0));
@@ -273,12 +281,15 @@ export async function GET(request) {
     } else if (sort === "mileage_asc") {
       normalized.sort((a, b) => (a.mileage || 0) - (b.mileage || 0));
     } else {
-      // Default: prioritize IN_PROGRESS -> COMING_SOON -> NOT_SCHEDULED, then earliest end date
+      // Default: prioritize IN_PROGRESS -> active bids (> $0) -> earliest closing date -> COMING_SOON
       const statusRank = { IN_PROGRESS: 0, COMING_SOON: 1 };
       normalized.sort((a, b) => {
-        const ra = statusRank[a.auctionStatus] ?? 2;
-        const rb = statusRank[b.auctionStatus] ?? 2;
+        const ra = statusRank[String(a.auctionStatus || "").toUpperCase()] ?? 2;
+        const rb = statusRank[String(b.auctionStatus || "").toUpperCase()] ?? 2;
         if (ra !== rb) return ra - rb;
+        const aHasBid = (a.currentHighBid || 0) > 0 ? 0 : 1;
+        const bHasBid = (b.currentHighBid || 0) > 0 ? 0 : 1;
+        if (aHasBid !== bHasBid) return aHasBid - bHasBid;
         if (a.auctionEndDate && b.auctionEndDate) return a.auctionEndDate - b.auctionEndDate;
         if (a.auctionEndDate) return -1;
         if (b.auctionEndDate) return 1;
