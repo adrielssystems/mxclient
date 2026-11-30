@@ -45,6 +45,50 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
   const [isLightboxOpen, setIsLightboxOpen] = useState(false);
   const [auctionTiers, setAuctionTiers] = useState([]);
   const [motorXRules, setMotorXRules] = useState({ broker_fee: 0, wire_fee: 0, client_markup_fee: 0, gate_fee: 0 });
+  const [liveCurrentBid, setLiveCurrentBid] = useState(Number(vehicle.currentHighBid) || 0);
+  const [liveEndDate, setLiveEndDate] = useState(vehicle.auctionEndDate || null);
+  const [liveSalvatoStatus, setLiveSalvatoStatus] = useState(vehicle.auctionStatus || null);
+
+  const isSalvatoVehicle =
+    vehicle.isRealSalvato === true ||
+    String(vehicle.vehicleId || '').toUpperCase().startsWith('SALVATO') ||
+    String(vehicle.auctionSource || vehicle.auctionVendor || '').toUpperCase().includes('SALVATO');
+
+  // Sync live state when switching vehicle
+  useEffect(() => {
+    setLiveCurrentBid(Number(vehicle.currentHighBid) || 0);
+    setLiveEndDate(vehicle.auctionEndDate || null);
+    setLiveSalvatoStatus(vehicle.auctionStatus || null);
+  }, [vehicle?.vin, vehicle?.vehicleId]);
+
+  // Real-time polling for Salvato lots (price + anti-sniping endDate extensions every 15s)
+  useEffect(() => {
+    if (!isSalvatoVehicle) return;
+    const rawLotId = vehicle.lotId || vehicle.lotNumber || vehicle.vehicleId;
+    if (!rawLotId) return;
+
+    let cancelled = false;
+    const fetchLiveState = async () => {
+      try {
+        const res = await fetch(`/api/auctions/salvato/bid-state?lotId=${encodeURIComponent(String(rawLotId))}`);
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        if (cancelled || !data?.success) return;
+        if (typeof data.currentPrice === 'number') setLiveCurrentBid(data.currentPrice);
+        if (data.endDate) setLiveEndDate(new Date(data.endDate));
+        if (data.status) setLiveSalvatoStatus(data.status);
+      } catch {
+        // Non-fatal background polling error
+      }
+    };
+
+    fetchLiveState();
+    const interval = setInterval(fetchLiveState, 15000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [isSalvatoVehicle, vehicle?.lotId, vehicle?.lotNumber, vehicle?.vehicleId]);
 
   // All Images array declared upfront so useEffect hooks can safely reference it
   const allImages = [
@@ -94,19 +138,20 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
     return 1000;
   };
 
-  const basePrice = Math.round(existingBid ? Number(existingBid.max_proxy_bid) : (Number(vehicle.currentHighBid) || 0));
+  const basePrice = Math.round(existingBid ? Number(existingBid.max_proxy_bid) : (Number(liveCurrentBid) || 0));
   const currentIncrement = getBidIncrement(basePrice);
-  const minBidAllowed = basePrice + currentIncrement;
+  const minBidAllowed = isSalvatoVehicle && basePrice === 0 ? 100 : (basePrice + currentIncrement);
 
-  // Timer logic
+  // Timer logic (reacts to liveEndDate for Salvato 15-min anti-sniping extensions)
   useEffect(() => {
-    if (!vehicle.auctionEndDate) {
+    const effectiveEnd = liveEndDate || vehicle.auctionEndDate;
+    if (!effectiveEnd) {
        setTimeLeft('Live Auction');
        return;
     }
-    const targetDate = vehicle.auctionEndDate instanceof Date 
-      ? vehicle.auctionEndDate 
-      : new Date(vehicle.auctionEndDate);
+    const targetDate = effectiveEnd instanceof Date 
+      ? effectiveEnd 
+      : new Date(effectiveEnd);
 
     if (isNaN(targetDate.getTime())) {
       setTimeLeft('Live Auction');
@@ -133,7 +178,7 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
     updateTimer();
     const timerInterval = setInterval(updateTimer, 1000);
     return () => clearInterval(timerInterval);
-  }, [vehicle.auctionEndDate]);
+  }, [liveEndDate, vehicle.auctionEndDate]);
 
   // Keyboard navigation for lightbox
   useEffect(() => {
@@ -324,7 +369,10 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
           drivable: vehicle.drivable,
           saleChannels: vehicle.saleChannels,
           lane: vehicle.lane,
-          runNumber: vehicle.runNumber
+          runNumber: vehicle.runNumber,
+          lotId: vehicle.lotId || vehicle.lotNumber || null,
+          vehicleId: vehicle.vehicleId || null,
+          isRealSalvato: isSalvatoVehicle
         }
       };
 
@@ -337,6 +385,14 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
       const data = await res.json();
 
       if (res.ok && data.success) {
+        if (data.salvatoLive) {
+          if (typeof data.salvatoLive.currentPrice === 'number') {
+            setLiveCurrentBid(data.salvatoLive.currentPrice);
+          }
+          if (data.salvatoLive.lotEndDate) {
+            setLiveEndDate(new Date(data.salvatoLive.lotEndDate));
+          }
+        }
         toast.success(existingBid ? 'Proxy Bid Increased!' : 'Maximum Proxy Bid Placed!', {
           description: data.message || `Authorized limit: ${formatCurrency(parsedBid)}`
         });
@@ -358,6 +414,72 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
       toast.error('Network error', { description: 'Please check your connection and try again.' });
     } finally {
       setIsSubmittingBid(false);
+    }
+  };
+
+  // Handle Instant Buy It Now Submission
+  const handleBuyNow = async () => {
+    const buyNowAmount = Number(vehicle.buyNowPrice) || 0;
+    if (!buyNowAmount || buyNowAmount <= 0 || isBuyingNow) return;
+    setIsBuyingNow(true);
+
+    try {
+      const buyNowFee = calculateDynamicBuyFee(buyNowAmount);
+      const buyNowTotalLanded = buyNowAmount + buyNowFee + motorXTotalFee;
+
+      const payload = {
+        vin: vehicle.vin,
+        year: vehicle.year,
+        make: vehicle.makeName || vehicle.make,
+        model: vehicle.modelName || vehicle.model,
+        lot_number: vehicle.lotNumber || vehicle.lotId || vehicle.vehicleId,
+        auction_source: resolvedAuctionSource,
+        auction_location: vehicle.location || vehicle.auctionLocation || null,
+        bid_amount: buyNowAmount,
+        freight_cost: 0,
+        service_fee: buyNowFee,
+        motorx_fee: motorXTotalFee,
+        total_landed: buyNowTotalLanded,
+        destination_id: selectedDestination?.id || null,
+        destination_port: selectedDestination ? `${selectedDestination.country_name} - ${selectedDestination.port_name}` : null,
+        purchase_type: 'BUY_NOW',
+        notes: 'Buy It Now instant purchase request',
+        raw_details: {
+          odometer: vehicle.odometerReading,
+          damage: vehicle.damageType || vehicle.primaryDamage,
+          primaryImageUrl: vehicle.primaryImageUrl,
+          year: vehicle.year,
+          make: vehicle.makeName || vehicle.make,
+          model: vehicle.modelName || vehicle.model,
+          drivable: vehicle.drivable,
+          saleChannels: vehicle.saleChannels,
+          lane: vehicle.lane,
+          runNumber: vehicle.runNumber,
+          purchase_type: 'BUY_NOW'
+        }
+      };
+
+      const res = await fetch('/api/auctions/offers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      const data = await res.json();
+      if (res.ok && data.success) {
+        toast.success('Buy It Now Request Submitted!', {
+          description: `Instant purchase request for ${formatCurrency(buyNowAmount)} has been sent to Motor X.`
+        });
+      } else {
+        toast.error('Unable to submit Buy It Now request', {
+          description: data.error || 'Please try again.'
+        });
+      }
+    } catch (err) {
+      console.error("Buy It Now error:", err);
+      toast.error('Network error', { description: 'Please check your connection and try again.' });
+    } finally {
+      setIsBuyingNow(false);
     }
   };
 
@@ -585,10 +707,11 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
                       </div>
                       <button 
                         type="button"
-                        onClick={() => toast.info("Buy It Now purchase flow initiating...")}
-                        className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs uppercase px-4 py-2.5 rounded-lg shadow transition-all cursor-pointer"
+                        disabled={isBuyingNow}
+                        onClick={handleBuyNow}
+                        className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold text-xs uppercase px-4 py-2.5 rounded-lg shadow transition-all cursor-pointer"
                       >
-                        Buy It Now {formatCurrency(vehicle.buyNowPrice)}
+                        {isBuyingNow ? 'Submitting...' : `Buy It Now ${formatCurrency(vehicle.buyNowPrice)}`}
                       </button>
                     </div>
                   )}

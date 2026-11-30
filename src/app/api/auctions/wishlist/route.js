@@ -1,6 +1,7 @@
 import sql from "@/app/api/utils/sql";
 import auctionsSql from "@/app/api/utils/auctions_sql";
 import { resolveClientId } from "@/app/api/utils/impersonate";
+import { logCustomerActivity } from "@/utils/activityLogger";
 
 export const dynamic = "force-dynamic";
 
@@ -64,6 +65,28 @@ export async function POST(request) {
             VALUES (${clientId}, ${vin}, ${auction_source}, ${lot_number}, ${JSON.stringify(raw_details)}, NOW())
             ON CONFLICT (client_id, vin) DO NOTHING
         `;
+
+        // Record WATCHLIST Live Auction operation in Customer Activity
+        sql`SELECT id, name, email FROM auth_users WHERE id = ${clientId} LIMIT 1`
+            .then((userRows) => {
+                const user = userRows[0] || {};
+                const title = `${raw_details?.year || ''} ${raw_details?.makeName || raw_details?.make || ''} ${raw_details?.modelName || raw_details?.model || ''}`.trim() || vin;
+                return logCustomerActivity({
+                    request,
+                    activity_type: 'WATCHLIST',
+                    client_id: clientId,
+                    placed_by_name: user.name || 'Client',
+                    placed_by_email: user.email || null,
+                    account_source: String(auction_source || 'ADESA').toUpperCase(),
+                    account_identifier: user.email || clientId,
+                    target_type: 'VEHICLE',
+                    target_title: title,
+                    vin: String(vin).trim().toUpperCase(),
+                    lot_number: lot_number ? String(lot_number).trim() : null,
+                    thumbnail_url: raw_details?.primaryImageUrl || null,
+                });
+            })
+            .catch(() => {});
 
         return Response.json({ success: true, message: "Added to Wish List" });
     } catch (err) {

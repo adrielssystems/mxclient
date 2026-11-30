@@ -25,9 +25,10 @@ export async function POST(request) {
             metadata = {}
         } = body;
 
-        const allowedTypes = ['LOGIN', 'LOT_VIEWED', 'WATCHLIST'];
+        // Only Live Auction operations are recorded in Customer Activity (portal LOGIN is tracked in audit_logs)
+        const allowedTypes = ['LOT_VIEWED', 'WATCHLIST', 'BUY_NOW'];
         if (!allowedTypes.includes(activity_type)) {
-            return Response.json({ error: "Invalid activity type" }, { status: 400 });
+            return Response.json({ error: "Invalid Live Auction activity type" }, { status: 400 });
         }
 
         const userRows = await sql`
@@ -44,10 +45,10 @@ export async function POST(request) {
             client_id: resolved.clientId,
             placed_by_name: user.name || 'Client',
             placed_by_email: user.email || null,
-            account_source: account_source || (activity_type === 'LOGIN' ? 'MOTORX' : null),
+            account_source: account_source ? String(account_source).toUpperCase() : 'ADESA',
             account_identifier: account_identifier || user.email || resolved.clientId,
-            target_type: activity_type === 'LOGIN' ? 'ACCOUNT' : target_type,
-            target_title: target_title || (activity_type === 'LOGIN' ? (user.email || resolved.clientId) : null),
+            target_type: target_type || 'VEHICLE',
+            target_title,
             vin,
             lot_number,
             thumbnail_url,

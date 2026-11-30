@@ -4,6 +4,11 @@ import { resolveClientId } from "@/app/api/utils/impersonate";
 import { getRequestInfo, logAudit } from "@/utils/auditLogger";
 import { parseUserAgent } from "@/utils/deviceDetector";
 import { logCustomerActivity } from "@/utils/activityLogger";
+import {
+    isSalvatoSource,
+    extractSalvatoLotId,
+    placeSalvatoBid,
+} from "@/utils/salvatoClient";
 
 export const dynamic = "force-dynamic";
 
@@ -165,7 +170,70 @@ export async function POST(request) {
                 };
             }
 
-            // 4. Client's bid is higher than all other Motor X clients!
+            // 4. LIVE SALVATO API BIDDING (when auction_source is Salvato)
+            const isSalvato = isSalvatoSource(auction_source, lot_number, raw_vehicle_details);
+            let salvatoLiveResult = null;
+            let resolvedBidStatus = 'WINNING';
+
+            if (isSalvato) {
+                const salvatoLotId = extractSalvatoLotId(lot_number, raw_vehicle_details);
+                if (!salvatoLotId) {
+                    const missingLotErr = "Could not determine numeric Salvato Lot ID to transmit live bid.";
+                    try {
+                        await tx`
+                            INSERT INTO auction_bid_events (
+                                vin, lot_number, auction_source, action,
+                                previous_max_bid, new_max_bid, client_id, client_name, client_email,
+                                ip_address, user_agent, device_info, request_status, error_reason
+                            ) VALUES (
+                                ${vin}, ${lot_number ? String(lot_number) : null}, 'Salvato', ${ownPreviousBid ? 'INCREASE_BID' : 'PROXY_BID'},
+                                ${ownPreviousBid?.max_proxy_bid || null}, ${proposedMaxBid}, ${clientId}, ${clientUser.name || null}, ${clientUser.email || null},
+                                ${clientIp}, ${userAgentHeader || null}, ${JSON.stringify(deviceInfo)}, 'SALVATO_REJECTED', ${missingLotErr}
+                            )
+                        `;
+                    } catch (auditErr) {
+                        console.warn("[Auction Audit Event Warning]:", auditErr.message);
+                    }
+                    return { error: missingLotErr, code: 'MISSING_SALVATO_LOT_ID', status: 400 };
+                }
+
+                salvatoLiveResult = await placeSalvatoBid(salvatoLotId, {
+                    maxBid: proposedMaxBid,
+                });
+
+                if (!salvatoLiveResult.ok) {
+                    const salvatoErrMsg = salvatoLiveResult.error || "Salvato rejected the live bid.";
+                    try {
+                        await tx`
+                            INSERT INTO auction_bid_events (
+                                vin, lot_number, auction_source, action,
+                                previous_max_bid, new_max_bid, client_id, client_name, client_email,
+                                ip_address, user_agent, device_info, request_status, error_reason
+                            ) VALUES (
+                                ${vin}, ${String(salvatoLotId)}, 'Salvato', ${ownPreviousBid ? 'INCREASE_BID' : 'PROXY_BID'},
+                                ${ownPreviousBid?.max_proxy_bid || null}, ${proposedMaxBid}, ${clientId}, ${clientUser.name || null}, ${clientUser.email || null},
+                                ${clientIp}, ${userAgentHeader || null}, ${JSON.stringify(deviceInfo)}, 'SALVATO_REJECTED', ${salvatoErrMsg}
+                            )
+                        `;
+                    } catch (auditErr) {
+                        console.warn("[Auction Audit Event Warning]:", auditErr.message);
+                    }
+
+                    return {
+                        error: salvatoErrMsg,
+                        code: salvatoLiveResult.code || 'SALVATO_BID_REJECTED',
+                        salvatoStatus: salvatoLiveResult.status || 400,
+                        status: salvatoLiveResult.status >= 400 && salvatoLiveResult.status < 500 ? salvatoLiveResult.status : 400,
+                    };
+                }
+
+                // If Salvato accepted the bid but another external bidder already holds a higher proxy bid
+                if (salvatoLiveResult.state && salvatoLiveResult.state.isWinning === false) {
+                    resolvedBidStatus = 'OUTBID';
+                }
+            }
+
+            // 5. Client's bid is higher than all other Motor X clients!
             // Demote any previously WINNING Motor X client for this vehicle to MX_OUTBID
             await tx`
                 UPDATE auction_proxy_bids
@@ -176,9 +244,27 @@ export async function POST(request) {
                 WHERE vin = ${vin} AND client_id != ${clientId}
             `;
 
-            // 5. Upsert client's proxy bid as the new internal WINNING bid
+            // 6. Upsert client's proxy bid as the new internal active bid
             const actionType = ownPreviousBid ? 'INCREASE_BID' : 'PROXY_BID';
             const prevAmount = ownPreviousBid ? ownPreviousBid.max_proxy_bid : null;
+
+            const enrichedRawDetails = {
+                ...(raw_vehicle_details || {}),
+                ...(salvatoLiveResult ? {
+                    lotId: salvatoLiveResult.lotId,
+                    salvato_live: {
+                        environment: salvatoLiveResult.environment,
+                        lotId: salvatoLiveResult.lotId,
+                        lotStatus: salvatoLiveResult.lotStatus,
+                        lotEndDate: salvatoLiveResult.lotEndDate,
+                        sentPayload: salvatoLiveResult.sentPayload,
+                        currentPrice: salvatoLiveResult.state?.currentPrice ?? null,
+                        maxBid: salvatoLiveResult.state?.maxBid ?? proposedMaxBid,
+                        isWinning: salvatoLiveResult.state?.isWinning ?? true,
+                        syncedAt: new Date().toISOString(),
+                    }
+                } : {})
+            };
 
             const upsertRows = await tx`
                 INSERT INTO auction_proxy_bids (
@@ -190,8 +276,8 @@ export async function POST(request) {
                 ) VALUES (
                     ${vin}, ${lot_number ? String(lot_number) : null}, ${auction_source || 'ADESA'}, ${auction_location || null},
                     ${clientId}, ${clientUser.name || null}, ${clientUser.email || null},
-                    ${proposedMaxBid}, TRUE, 'WINNING',
-                    ${sanitizedDestinationId}, ${destination_port || null}, ${JSON.stringify(raw_vehicle_details || {})},
+                    ${proposedMaxBid}, TRUE, ${resolvedBidStatus},
+                    ${sanitizedDestinationId}, ${destination_port || null}, ${JSON.stringify(enrichedRawDetails)},
                     NOW(), NOW(), NOW()
                 )
                 ON CONFLICT (vin, client_id) DO UPDATE SET
@@ -200,8 +286,8 @@ export async function POST(request) {
                     auction_location = EXCLUDED.auction_location,
                     max_proxy_bid = EXCLUDED.max_proxy_bid,
                     current_internal_priority = TRUE,
-                    status = 'WINNING',
-                    lost_reason = NULL,
+                    status = ${resolvedBidStatus},
+                    lost_reason = ${resolvedBidStatus === 'OUTBID' ? 'OUTBID_ON_SALVATO' : null},
                     destination_id = EXCLUDED.destination_id,
                     destination_port = EXCLUDED.destination_port,
                     raw_vehicle_details = EXCLUDED.raw_vehicle_details,
@@ -212,7 +298,7 @@ export async function POST(request) {
 
             const activeBid = upsertRows[0];
 
-            // 6. Record successful audit event
+            // 7. Record successful audit event
             try {
                 await tx`
                     INSERT INTO auction_bid_events (
@@ -222,20 +308,36 @@ export async function POST(request) {
                     ) VALUES (
                         ${activeBid.id}, ${vin}, ${lot_number ? String(lot_number) : null}, ${auction_source || 'ADESA'}, ${actionType},
                         ${prevAmount || null}, ${proposedMaxBid}, ${clientId}, ${clientUser.name || null}, ${clientUser.email || null},
-                        ${clientIp}, ${userAgentHeader || null}, ${JSON.stringify(deviceInfo)}, 'ACCEPTED'
+                        ${clientIp}, ${userAgentHeader || null}, ${JSON.stringify(deviceInfo)}, ${salvatoLiveResult ? 'SALVATO_ACCEPTED' : 'ACCEPTED'}
                     )
                 `;
             } catch (auditErr) {
                 console.warn("[Auction Bid Event Save Warning]:", auditErr.message);
             }
 
+            const baseMsg = actionType === 'INCREASE_BID'
+                ? `Your Maximum Proxy Bid has been increased to $${proposedMaxBid.toLocaleString()}.`
+                : `Maximum Proxy Bid of $${proposedMaxBid.toLocaleString()} successfully placed.`;
+
+            const liveMsg = salvatoLiveResult
+                ? (resolvedBidStatus === 'OUTBID'
+                    ? `Bid sent to Salvato, but another bidder holds a higher max bid (current price: $${(salvatoLiveResult.state?.currentPrice ?? 0).toLocaleString()}). Increase your max bid to take the lead.`
+                    : `${baseMsg} Live on Salvato (${salvatoLiveResult.environment}) — current price: $${(salvatoLiveResult.state?.currentPrice ?? proposedMaxBid).toLocaleString()}.`)
+                : baseMsg;
+
             return {
                 success: true,
                 actionType,
                 bid: activeBid,
-                message: actionType === 'INCREASE_BID' 
-                    ? `Your Maximum Proxy Bid has been increased to $${proposedMaxBid.toLocaleString()}.` 
-                    : `Maximum Proxy Bid of $${proposedMaxBid.toLocaleString()} successfully placed.`
+                salvatoLive: salvatoLiveResult ? {
+                    environment: salvatoLiveResult.environment,
+                    lotId: salvatoLiveResult.lotId,
+                    currentPrice: salvatoLiveResult.state?.currentPrice ?? null,
+                    maxBid: salvatoLiveResult.state?.maxBid ?? proposedMaxBid,
+                    isWinning: salvatoLiveResult.state?.isWinning ?? true,
+                    lotEndDate: salvatoLiveResult.lotEndDate,
+                } : null,
+                message: liveMsg,
             };
         });
 
@@ -248,6 +350,7 @@ export async function POST(request) {
         }
 
         // --- SYNC TO PRIMARY DATABASE (auction_purchases) FOR ADMIN AUCTION BOARD ---
+        let syncedPurchaseId = null;
         try {
             await sql`ALTER TABLE auction_purchases ADD COLUMN IF NOT EXISTS motorx_fee NUMERIC(12, 2) DEFAULT 0.00`;
 
@@ -261,6 +364,7 @@ export async function POST(request) {
             `;
 
             if (existingPurchases.length > 0 && existingPurchases[0].status === 'PENDING') {
+                syncedPurchaseId = existingPurchases[0].id;
                 await sql`
                     UPDATE auction_purchases SET
                         year = COALESCE(year, ${resolvedYear}),
@@ -284,7 +388,7 @@ export async function POST(request) {
                     WHERE id = ${existingPurchases[0].id}
                 `;
             } else {
-                await sql`
+                const insertedPurchase = await sql`
                     INSERT INTO auction_purchases (
                         user_id, client_name, client_email,
                         vin, year, make, model, lot_number,
@@ -321,7 +425,9 @@ export async function POST(request) {
                         NOW(),
                         NOW()
                     )
+                    RETURNING id
                 `;
+                syncedPurchaseId = insertedPurchase[0]?.id || null;
             }
 
             // Flag other clients' pending bids on this VIN as outbid
@@ -342,7 +448,7 @@ export async function POST(request) {
 
         // Log Customer Activity for Admin Auction Monitor
         const vehicleTitle = `${resolvedYear || ''} ${resolvedMake || ''} ${resolvedModel || ''}`.trim() || vin;
-        const thumbUrl = raw_vehicle_details?.images?.[0] || raw_vehicle_details?.image || raw_vehicle_details?.thumbnail || null;
+        const thumbUrl = raw_vehicle_details?.primaryImageUrl || raw_vehicle_details?.images?.[0] || raw_vehicle_details?.image || raw_vehicle_details?.thumbnail || null;
         logCustomerActivity({
             request,
             activity_type: result.actionType === 'INCREASE_BID' ? 'INCREASED_BID' : 'PLACED_BID',
@@ -358,6 +464,7 @@ export async function POST(request) {
             thumbnail_url: thumbUrl,
             bid_amount: proposedMaxBid,
             metadata: {
+                ...(syncedPurchaseId ? { auction_purchase_id: syncedPurchaseId } : {}),
                 auction_location,
                 total_landed: numTotalLanded,
                 destination_port

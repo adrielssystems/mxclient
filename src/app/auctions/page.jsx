@@ -82,26 +82,6 @@ export default function App() {
       .finally(() => setLoadingAdesa(false));
   }, [adesaPage, activeFilters.showLive, activeFilters.showBuyNow, user, userLoading]);
 
-  // Log LOGIN once per browser session for Customer Activity Monitor
-  useEffect(() => {
-    if (userLoading || !user?.id) return;
-    const key = `mx_login_logged_${user.id}`;
-    if (typeof window !== 'undefined' && !sessionStorage.getItem(key)) {
-      sessionStorage.setItem(key, '1');
-      fetch('/api/client/activity', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          activity_type: 'LOGIN',
-          account_source: 'MOTORX',
-          account_identifier: user.email || user.id,
-          target_type: 'ACCOUNT',
-          target_title: user.email || user.name || user.id
-        })
-      }).catch(() => {});
-    }
-  }, [userLoading, user?.id]);
-
   if (!userLoading && user && user.can_access_auctions !== true) {
     return null;
   }
