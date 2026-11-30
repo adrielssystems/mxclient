@@ -23,6 +23,10 @@ const SALVATO_CLIENT_SECRET =
   process.env.SALVATO_CLIENT_SECRET ||
   "secret_tbobtmpysm_ypgxcvjln3b";
 
+if (process.env.NODE_ENV === "production" && SALVATO_API_URL.includes("stage.")) {
+  console.warn("[SalvatoClient] WARNING: NODE_ENV=production but SALVATO_API_URL points to STAGING. Set VITE_SALVATO_API_URL, VITE_SALVATO_CLIENT_ID and VITE_SALVATO_CLIENT_SECRET for live production.");
+}
+
 let tokenCache = null;
 let tokenExpiryMs = 0;
 

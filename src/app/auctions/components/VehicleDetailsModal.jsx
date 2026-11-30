@@ -323,16 +323,20 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
     }
   };
 
+  const salvatoStatusUpper = String(liveSalvatoStatus || '').toUpperCase();
+  const isSalvatoBiddingBlocked =
+    isSalvatoVehicle && Boolean(salvatoStatusUpper) && salvatoStatusUpper !== 'IN_PROGRESS';
+
   // Strictly integer parsed amount (no decimals / non-rationals)
   const parsedBid = Math.round(Number(proxyBidInput.replace(/[^0-9]/g, '')) || 0);
-  const isValidBid = parsedBid > 0 && parsedBid >= minBidAllowed && (!existingBid || parsedBid > Number(existingBid.max_proxy_bid));
+  const isValidBid = !isSalvatoBiddingBlocked && parsedBid > 0 && parsedBid >= minBidAllowed && (!existingBid || parsedBid > Number(existingBid.max_proxy_bid));
 
   const motorXTotalFee = (motorXRules.broker_fee || 0) + 
                          (motorXRules.wire_fee || 0) + 
                          (motorXRules.client_markup_fee || 0) + 
                          (motorXRules.gate_fee || 0);
 
-  const currentPurchasePrice = parsedBid || vehicle.currentHighBid || 0;
+  const currentPurchasePrice = parsedBid || liveCurrentBid || 0;
   const currentAuctionBuyFee = calculateDynamicBuyFee(currentPurchasePrice);
   const currentTotalLanded = currentPurchasePrice + currentAuctionBuyFee + motorXTotalFee;
 
@@ -680,9 +684,20 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
                   <div className="flex justify-between items-baseline">
                     <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Current Auction Bid</span>
                     <span className="text-2xl font-black text-slate-900">
-                      {formatCurrency(vehicle.currentHighBid || 0)}
+                      {formatCurrency(liveCurrentBid || 0)}
                     </span>
                   </div>
+
+                  {isSalvatoBiddingBlocked && (
+                    <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-xs font-semibold text-amber-800 flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span>
+                        {salvatoStatusUpper === 'COMING_SOON'
+                          ? 'This Salvato auction has not started yet (COMING SOON). Bidding opens when IN PROGRESS.'
+                          : `Bidding is closed for this Salvato lot (Status: ${salvatoStatusUpper}).`}
+                      </span>
+                    </div>
+                  )}
 
                   {existingBid && (
                     <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between">
@@ -906,6 +921,8 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
             >
               {isSubmittingBid ? (
                 <>Recording Bid...</>
+              ) : isSalvatoBiddingBlocked ? (
+                <>{salvatoStatusUpper === 'COMING_SOON' ? 'Auction Coming Soon' : 'Bidding Closed'}</>
               ) : existingBid ? (
                 <>Increase Bid <TrendingUp className="w-4 h-4" /></>
               ) : (
@@ -920,7 +937,7 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
       <BuyFeeScheduleModal
         isOpen={showBuyFeeModal}
         onClose={() => setShowBuyFeeModal(false)}
-        currentAmount={parsedBid || vehicle.currentHighBid || 0}
+        currentAmount={parsedBid || liveCurrentBid || 0}
       />
 
       {/* FULLSCREEN LIGHTBOX MODAL (Portaled directly to body to guarantee z-index superiority) */}

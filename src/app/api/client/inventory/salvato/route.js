@@ -1,8 +1,12 @@
 export const dynamic = "force-dynamic";
 
-const SALVATO_API_URL = process.env.VITE_SALVATO_API_URL || "https://stage.api.salvatoauctions.com/auction-public-api";
-const SALVATO_CLIENT_ID = process.env.VITE_SALVATO_CLIENT_ID || "client_zpdepzyz9ig";
-const SALVATO_CLIENT_SECRET = process.env.VITE_SALVATO_CLIENT_SECRET || "secret_tbobtmpysm_ypgxcvjln3b";
+const SALVATO_API_URL = (process.env.VITE_SALVATO_API_URL || process.env.SALVATO_API_URL || "https://stage.api.salvatoauctions.com/auction-public-api").replace(/\/+$/, "");
+const SALVATO_CLIENT_ID = process.env.VITE_SALVATO_CLIENT_ID || process.env.SALVATO_CLIENT_ID || "client_zpdepzyz9ig";
+const SALVATO_CLIENT_SECRET = process.env.VITE_SALVATO_CLIENT_SECRET || process.env.SALVATO_CLIENT_SECRET || "secret_tbobtmpysm_ypgxcvjln3b";
+
+if (process.env.NODE_ENV === "production" && SALVATO_API_URL.includes("stage.")) {
+  console.warn("[Salvato Inventory] WARNING: Running in NODE_ENV=production but SALVATO_API_URL points to STAGING. Set VITE_SALVATO_API_URL, VITE_SALVATO_CLIENT_ID and VITE_SALVATO_CLIENT_SECRET for live production.");
+}
 
 let tokenCache = null;
 let tokenExpiry = null;
@@ -95,7 +99,7 @@ async function fetchRawLotsFromSalvato() {
     console.warn("[Salvato API] Active auctions fetch warning:", err.message);
   }
 
-  // 2. Supplement with general /lots catalog when active auctions have few lots (e.g. staging)
+  // 2. Supplement with general /lots catalog when active auctions have few lots (excluding SOLD)
   if (byId.size < 50) {
     try {
       const res = await fetch(`${SALVATO_API_URL}/lots?limit=200`, { headers });
@@ -103,7 +107,8 @@ async function fetchRawLotsFromSalvato() {
         const data = await res.json();
         const rawList = Array.isArray(data.data) ? data.data : [];
         for (const lot of rawList) {
-          if (lot?.id != null && !byId.has(String(lot.id))) {
+          const st = String(lot?.status || "").toUpperCase();
+          if (lot?.id != null && st !== "SOLD" && !byId.has(String(lot.id))) {
             byId.set(String(lot.id), lot);
           }
         }
@@ -147,7 +152,8 @@ function normalizeSalvatoLot(lot) {
     ? damageParts.join(" • ") 
     : (lot.title?.name || "Salvage Title");
 
-  const currentBid = parseFloat(lot.currentPrice || lot.actualCashValue || 0);
+  // Salvato Opening Bid Rule: currentPrice = 0 means no bids yet (min opening bid $100) — never fall back to ACV
+  const currentBid = parseFloat(lot.currentPrice ?? 0) || 0;
 
   return {
     vehicleId: `SALVATO-${lot.id}`,
