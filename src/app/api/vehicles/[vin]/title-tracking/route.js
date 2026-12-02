@@ -61,14 +61,44 @@ export async function GET(request, { params }) {
         `;
 
         const titleData = titleResult.length > 0 ? titleResult[0] : null;
+        const logResult = await sql`
+            SELECT date_received, date_mailed, title_status
+            FROM title_logs WHERE vin = ${vin} LIMIT 1
+        `;
+        const logData = logResult[0] || {};
+
+        let defaultMailingName = "";
+        if (!titleData?.mailing_location && vehicleOwnerId) {
+            const prefRows = await sql`
+                SELECT st.name
+                FROM auth_users u
+                JOIN shippers_terminals st ON st.id = u.default_mailing_location_id
+                WHERE u.id = ${vehicleOwnerId}
+                  AND COALESCE(st.is_mailing_location, TRUE) = TRUE
+                LIMIT 1
+            `;
+            defaultMailingName = prefRows[0]?.name || "";
+        }
 
         // Package with computed priority status
         const responseData = titleData ? {
             ...titleData,
-            computed_status: computeDerivedStatus(titleData)
+            mailing_location: titleData.mailing_location || defaultMailingName || "",
+            date_received: logData.date_received || titleData.date_received || null,
+            date_mailed: logData.date_mailed || titleData.date_mailed || null,
+            computed_status: computeDerivedStatus({
+                ...titleData,
+                date_mailed: logData.date_mailed || titleData.date_mailed,
+                date_received: logData.date_received || titleData.date_received,
+                manual_status: logData.title_status || titleData.manual_status
+            })
         } : {
-            computed_status: "Not Received",
-            mailing_location: "",
+            computed_status: computeDerivedStatus({
+                date_mailed: logData.date_mailed,
+                date_received: logData.date_received,
+                manual_status: logData.title_status
+            }),
+            mailing_location: defaultMailingName || "",
             has_lien: false,
             client_notes: "",
             title_number: "",
@@ -130,6 +160,23 @@ export async function PUT(request, { params }) {
         `;
         const exists = existingResult.length > 0;
         const currentData = exists ? existingResult[0] : {};
+
+        const logCheck = await sql`
+            SELECT date_mailed, title_status FROM title_logs WHERE vin = ${vin} LIMIT 1
+        `;
+        const currentLog = logCheck[0] || {};
+        const isExistingSent = Boolean(currentData.date_mailed || currentLog.date_mailed) ||
+            ['sent', 'mailed out'].includes(String(currentLog.title_status || currentData.manual_status || '').toLowerCase().trim());
+        if (
+            isExistingSent &&
+            body.mailing_location !== undefined &&
+            String(body.mailing_location ?? '') !== String(currentData.mailing_location ?? '')
+        ) {
+            return Response.json(
+                { error: "Mailing location is locked once the title status is Sent." },
+                { status: 403 }
+            );
+        }
 
         // 3. Automated Timestamps Logic
         let date_received = body.date_received || currentData.date_received;

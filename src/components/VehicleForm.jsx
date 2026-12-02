@@ -23,6 +23,8 @@ const getVehicleSchema = (isAdmin) => z.object({
     // Optional
     lot_number: z.string().optional().nullable(),
     pin_number: z.string().optional().nullable(),
+    is_offsite: z.boolean().optional().default(false),
+    offsite_info: z.string().optional().nullable(),
     
     // Services
     wants_dispatch: z.boolean().default(false),
@@ -40,6 +42,13 @@ const getVehicleSchema = (isAdmin) => z.object({
             code: z.ZodIssueCode.custom,
             message: "You must select at least one service (Dispatch or Title)",
             path: ['wants_dispatch']
+        });
+    }
+    if (data.is_offsite && (!data.offsite_info || !data.offsite_info.trim())) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: "Address is required when Offsite is checked",
+            path: ['offsite_info']
         });
     }
 });
@@ -302,6 +311,34 @@ export default function VehicleForm({ initialData, onSubmit, onCancel, clients, 
                                     />
                                     {errors.location_id && <p className="mt-1 text-[10px] text-red-500">{errors.location_id.message}</p>}
                                 </div>
+                            </div>
+
+                            {/* Row 5: Offsite / Sublot */}
+                            <div className="pt-2 border-t border-slate-100 space-y-2">
+                                <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                                    <input
+                                        type="checkbox"
+                                        id="is_offsite"
+                                        {...register('is_offsite')}
+                                        className="w-4 h-4 text-blue-600 border-slate-300 rounded focus:ring-blue-500 cursor-pointer"
+                                    />
+                                    <span className="text-xs font-bold text-slate-700 uppercase tracking-wide">Offsite / Sublot</span>
+                                </label>
+                                {useWatch({ control, name: 'is_offsite' }) && (
+                                    <div>
+                                        <label htmlFor="offsite_info" className="block text-[10px] font-bold text-slate-500 uppercase mb-1">
+                                            Offsite Address <span className="text-red-500">*</span>
+                                        </label>
+                                        <input
+                                            id="offsite_info"
+                                            type="text"
+                                            {...register('offsite_info')}
+                                            placeholder="Enter offsite pickup address (single line)..."
+                                            className={`w-full px-3 py-1.5 bg-amber-50/30 border rounded text-sm font-medium focus:ring-2 focus:ring-amber-500 outline-none ${errors.offsite_info ? 'border-red-500' : 'border-amber-300'}`}
+                                        />
+                                        {errors.offsite_info && <p className="mt-1 text-[10px] text-red-500">{errors.offsite_info.message}</p>}
+                                    </div>
+                                )}
                             </div>
                         </div>
                     </div>

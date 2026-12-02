@@ -368,6 +368,8 @@ export async function POST(request) {
       // Optional/Nullable fields from mockup
       lot_number: z.string().optional().nullable(),
       pin_number: z.string().optional().nullable(),
+      is_offsite: z.boolean().optional().default(false),
+      offsite_info: z.string().optional().nullable(),
       
       // Optional Service Flags & Data
       wants_dispatch: z.boolean().optional().default(false),
@@ -379,6 +381,9 @@ export async function POST(request) {
       
       wants_title_service: z.boolean().optional().default(false),
       title_service_id: z.number().int().optional().nullable()
+    }).refine(data => !data.is_offsite || Boolean(data.offsite_info && data.offsite_info.trim().length > 0), {
+      message: "Offsite address is required when Offsite is checked",
+      path: ["offsite_info"]
     });
 
     const parsedBody = vehicleSchema.safeParse(body);
@@ -398,6 +403,8 @@ export async function POST(request) {
       dealer,
       lot_number,
       pin_number,
+      is_offsite,
+      offsite_info,
       wants_dispatch,
       destination_hub,
       specific_terminal_id,
@@ -566,6 +573,12 @@ export async function POST(request) {
     let titleStatus = wants_title_service ? 'processing' : 'waiting_documents';
     let shippingStatus = wants_shipping ? 'not_applicable' : 'not_applicable'; // Ocean will start later if requested
 
+    await sql`ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS is_offsite BOOLEAN DEFAULT FALSE`;
+    await sql`ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS offsite_info TEXT NULL`;
+    const normalizedOffsiteInfo = is_offsite && offsite_info
+      ? String(offsite_info).replace(/[\r\n]+/g, ' ').trim() || null
+      : null;
+
     const newVehicle = await sql`
       INSERT INTO vehicles (
         vin, client_id, description, auction_id, location_id, terminal_id, destination_id, purchase_price, purchase_date, 
@@ -573,7 +586,7 @@ export async function POST(request) {
         lot_number,
         master_status, purchase_status, dispatch_status, title_status,
         pin_number, buyer_number, needs_review, review_reason, dl_number,
-        entry_method, external_service, buyer_pays_auction
+        entry_method, external_service, buyer_pays_auction, is_offsite, offsite_info
       ) VALUES (
         ${vin}, ${client_id}, ${description}, ${auction_id}, ${location_id},
         ${specific_terminal_id || null}, ${shipping_destination_id || null},
@@ -582,7 +595,7 @@ export async function POST(request) {
         ${lot_number || null},
         ${masterStatus}, ${purchaseStatus}, ${dispatchStatus}, ${titleStatus},
         ${pin_number || null}, ${buyer_number}, ${needs_review}, ${review_reason}, ${dl_number},
-        ${entry_method}, ${external_service}, ${clientPaysAuction}
+        ${entry_method}, ${external_service}, ${clientPaysAuction}, ${Boolean(is_offsite)}, ${normalizedOffsiteInfo}
       )
       RETURNING *
     `;
