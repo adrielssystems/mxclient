@@ -1,15 +1,39 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Search, Filter, Clock, MapPin, Calculator, ChevronRight, ShieldCheck, AlertTriangle, Tag, ArrowRight, Sparkles } from 'lucide-react';
+import { Search, Filter, Clock, MapPin, Calculator, ChevronRight, ShieldCheck, AlertTriangle, Tag, ArrowRight, Sparkles, ChevronDown, X, RotateCcw } from 'lucide-react';
 import useUser from "@/utils/useUser";
 import { fetchSalvatoInventory, fetchAllInventory } from './services/salvatoApi';
 import { fetchAdesaInventory } from './services/adesaApi';
 import VehicleDetailsModal from './components/VehicleDetailsModal';
 import ClientBiddingDashboard from './components/ClientBiddingDashboard';
 
+const VEHICLE_TYPES = ['Sedan', 'SUV', 'Truck', 'Van', 'Others'];
+const FUEL_TYPES = ['Gas', 'Hybrid', 'Electric', 'Diesel'];
+
+function normalizeVehicleType(rawBodyStyle) {
+  const s = String(rawBodyStyle || '').toLowerCase();
+  if (!s) return 'Others';
+  if (/(suv|mpv|crossover|sport utility|cuv)/.test(s)) return 'SUV';
+  if (/(van|minivan)/.test(s)) return 'Van';
+  if (/(truck|pickup|crew cab|extended cab|regular cab|cab chassis|flatbed|dump|semi|tractor)/.test(s) && !/(van|minivan|suv)/.test(s)) return 'Truck';
+  if (/(sedan|coupe|hatchback|convertible|wagon|saloon|2dr|4dr)/.test(s) && !/(suv|mpv|crossover|truck|pickup|van|minivan|boat|wheel|mh|rv|bus|trailer|atv|motorcycle)/.test(s)) return 'Sedan';
+  return 'Others';
+}
+
+function normalizeFuelType(rawFuel, rawEngine) {
+  const f = String(rawFuel || '').toLowerCase();
+  const e = String(rawEngine || '').toLowerCase();
+  if (/(hybrid|phev|plug-in)/.test(f) || /(hybrid|phev)/.test(e)) return 'Hybrid';
+  if (/diesel/.test(f) || /diesel/.test(e)) return 'Diesel';
+  if (/(electric|bev|^ev$)/.test(f) || /electric/.test(e)) return 'Electric';
+  if (/(gas|petrol|flex|unleaded|regular)/.test(f)) return 'Gas';
+  return 'Other';
+}
+
 export default function App() {
   const { data: user, loading: userLoading } = useUser();
   const [searchTerm, setSearchTerm] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedVehicle, setSelectedVehicle] = useState(null);
   const [freightCost, setFreightCost] = useState(850);
   const mainRef = useRef(null);
@@ -17,13 +41,28 @@ export default function App() {
   // Filters State
   const [showFilters, setShowFilters] = useState(false);
   const [activeFilters, setActiveFilters] = useState({
-    bodyStyle: '',
+    vehicleType: '',
+    make: '',
+    model: '',
+    yearMin: '',
+    yearMax: '',
+    fuelType: '',
+    states: [],
     maxPrice: 100000,
     showLive: true,
     showBuyNow: true,
     showTimed: true,
     showSimulcast: true
   });
+  const [adesaFacets, setAdesaFacets] = useState({
+    makes: [],
+    models: [],
+    states: [],
+    years: { min: 1995, max: new Date().getFullYear() + 1 }
+  });
+  const [showStatesMenu, setShowStatesMenu] = useState(false);
+  const [stateSearch, setStateSearch] = useState('');
+  const statesMenuRef = useRef(null);
   
   // Tabs State
   const auctionTabs = ['All Auctions', 'ADESA', 'Salvato', 'Copart', 'Pipeline', 'My Bids & Watchlist'];
@@ -60,6 +99,42 @@ export default function App() {
     }
   }, [activeTab, salvatoPage, user, userLoading]);
 
+  // Debounce Smart Search and reset pagination to page 1 on search/filter changes
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchTerm.trim());
+      setAdesaPage(1);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (statesMenuRef.current && !statesMenuRef.current.contains(e.target)) {
+        setShowStatesMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  useEffect(() => {
+    setAdesaPage(1);
+  }, [
+    activeFilters.vehicleType,
+    activeFilters.make,
+    activeFilters.model,
+    activeFilters.yearMin,
+    activeFilters.yearMax,
+    activeFilters.fuelType,
+    activeFilters.states,
+    activeFilters.maxPrice,
+    activeFilters.showLive,
+    activeFilters.showBuyNow,
+    activeFilters.showTimed,
+    activeFilters.showSimulcast
+  ]);
+
   // Fetch ADESA Inventory
   useEffect(() => {
     if (userLoading || (user && user.can_access_auctions !== true)) return;
@@ -71,16 +146,78 @@ export default function App() {
     if (!activeFilters.showLive && activeFilters.showBuyNow) {
       params.buyNow = 'true';
     }
+    if (activeFilters.vehicleType) params.vehicleType = activeFilters.vehicleType;
+    if (activeFilters.make) params.make = activeFilters.make;
+    if (activeFilters.model) params.model = activeFilters.model;
+    if (activeFilters.fuelType) params.fuelType = activeFilters.fuelType;
+    if (activeFilters.states.length > 0) params.states = activeFilters.states.join(',');
+    if (!activeFilters.showTimed) params.timed = 'false';
+    if (!activeFilters.showSimulcast) params.simulcast = 'false';
+
+    let effectiveYearMin = activeFilters.yearMin ? parseInt(activeFilters.yearMin, 10) : null;
+    let effectiveYearMax = activeFilters.yearMax ? parseInt(activeFilters.yearMax, 10) : null;
+
+    const parsedSearch = debouncedSearch ? parseSmartSearch(debouncedSearch) : null;
+    if (parsedSearch) {
+      if (parsedSearch.minYear) {
+        effectiveYearMin = effectiveYearMin ? Math.max(effectiveYearMin, parsedSearch.minYear) : parsedSearch.minYear;
+      }
+      if (parsedSearch.maxYear) {
+        effectiveYearMax = effectiveYearMax ? Math.min(effectiveYearMax, parsedSearch.maxYear) : parsedSearch.maxYear;
+      }
+      const textWords = parsedSearch.text.filter(w => !w.startsWith('grade '));
+      if (textWords.length > 0) {
+        params.search = textWords.join(' ');
+      }
+      if (parsedSearch.maxPrice) {
+        params.maxPrice = activeFilters.maxPrice < 100000
+          ? Math.min(parsedSearch.maxPrice, activeFilters.maxPrice)
+          : parsedSearch.maxPrice;
+      } else if (activeFilters.maxPrice < 100000) {
+        params.maxPrice = activeFilters.maxPrice;
+      }
+    } else if (activeFilters.maxPrice < 100000) {
+      params.maxPrice = activeFilters.maxPrice;
+    }
+
+    if (effectiveYearMin) params.yearMin = effectiveYearMin;
+    if (effectiveYearMax) params.yearMax = effectiveYearMax;
+
     fetchAdesaInventory(params)
       .then(data => {
         if (!data || !data.vehicles) return;
         setAdesaLots(data.vehicles);
         setAdesaTotalPages(data.pagination?.totalPages || 1);
         setAdesaTotalItems(data.pagination?.total || 0);
+        if (data.facets) {
+          setAdesaFacets(prev => ({
+            makes: data.facets.makes || prev.makes,
+            models: activeFilters.make ? (data.facets.models || []) : [],
+            states: data.facets.states || prev.states,
+            years: data.facets.years || prev.years
+          }));
+        }
       })
       .catch(err => console.error(err))
       .finally(() => setLoadingAdesa(false));
-  }, [adesaPage, activeFilters.showLive, activeFilters.showBuyNow, user, userLoading]);
+  }, [
+    adesaPage,
+    debouncedSearch,
+    activeFilters.vehicleType,
+    activeFilters.make,
+    activeFilters.model,
+    activeFilters.yearMin,
+    activeFilters.yearMax,
+    activeFilters.fuelType,
+    activeFilters.states,
+    activeFilters.maxPrice,
+    activeFilters.showLive,
+    activeFilters.showBuyNow,
+    activeFilters.showTimed,
+    activeFilters.showSimulcast,
+    user,
+    userLoading
+  ]);
 
   if (!userLoading && user && user.can_access_auctions !== true) {
     return null;
@@ -115,6 +252,7 @@ export default function App() {
       vin: v.vin || 'N/A',
       lotNumber: v.run_number ? `${v.lane || ''}${v.run_number}` : (v.lot_number || v.vehicle_id),
       auctionSource: 'ADESA',
+      state: (v.state || '').trim().toUpperCase(),
       location: v.city && v.state ? `${v.city}, ${v.state}` : (v.state || v.city || 'ADESA US'),
       primaryImageUrl: v.primary_image_url || 'https://via.placeholder.com/300?text=No+Image',
       year: v.year,
@@ -122,6 +260,8 @@ export default function App() {
       modelName: v.model_name,
       seriesName: v.series_name || v.trim || '',
       bodyStyle: v.body_style_name || 'Other',
+      vehicleType: normalizeVehicleType(v.body_style_name),
+      fuelType: normalizeFuelType(v.fuel_type, v.engine_name),
       mileage: v.mileage ? parseFloat(v.mileage) : 0,
       auctionVendor: v.auction_vendor || 'ADESA',
       auctionEndDate: v.auction_end_date ? new Date(v.auction_end_date) : null,
@@ -223,32 +363,41 @@ export default function App() {
     if (!matchTab) return false;
 
     // 2. Smart Search Engine Filtering
-    if (!searchTerm || !searchTerm.trim()) return true;
-    
-    const s = parseSmartSearch(searchTerm);
-    if (!s) return true;
+    if (searchTerm && searchTerm.trim()) {
+      const s = parseSmartSearch(searchTerm);
+      if (s) {
+        // Year
+        if (s.minYear && v.year < s.minYear) return false;
+        if (s.maxYear && v.year > s.maxYear) return false;
 
-    // Year
-    if (s.minYear && v.year < s.minYear) return false;
-    if (s.maxYear && v.year > s.maxYear) return false;
-    
-    // Price
-    const price = v.currentHighBid || v.buyNowPrice || 0;
-    if (s.maxPrice && price > s.maxPrice) return false;
-    if (s.minPrice && price < s.minPrice) return false;
+        // Price
+        const price = v.currentHighBid || v.buyNowPrice || 0;
+        if (s.maxPrice && price > s.maxPrice) return false;
+        if (s.minPrice && price < s.minPrice) return false;
 
-    // Text / Keywords
-    if (s.text.length > 0) {
-      const searchSpace = `${v.makeName} ${v.modelName} ${v.seriesName} ${v.condition} ${v.auctionVendor} ${v.year} ${v.bodyStyle}`.toLowerCase();
-      const matchesAllWords = s.text.every(word => searchSpace.includes(word));
-      if (!matchesAllWords) return false;
+        // Text / Keywords
+        if (s.text.length > 0) {
+          const searchSpace = `${v.makeName} ${v.modelName} ${v.seriesName} ${v.condition} ${v.auctionVendor} ${v.year} ${v.bodyStyle} ${v.vin} ${v.location}`.toLowerCase();
+          const matchesAllWords = s.text.every(word => searchSpace.includes(word));
+          if (!matchesAllWords) return false;
+        }
+      }
     }
 
-    // 3. UI Filters
-    if (activeFilters.bodyStyle && v.bodyStyle !== activeFilters.bodyStyle) return false;
-    
+    // 3. UI Filters (always evaluated, even when Smart Search is empty)
+    if (activeFilters.vehicleType && normalizeVehicleType(v.bodyStyle) !== activeFilters.vehicleType) return false;
+    if (activeFilters.make && String(v.makeName || '').trim().toUpperCase() !== activeFilters.make.toUpperCase()) return false;
+    if (activeFilters.model && String(v.modelName || '').trim().toUpperCase() !== activeFilters.model.toUpperCase()) return false;
+    if (activeFilters.yearMin && (!v.year || Number(v.year) < Number(activeFilters.yearMin))) return false;
+    if (activeFilters.yearMax && (!v.year || Number(v.year) > Number(activeFilters.yearMax))) return false;
+    if (activeFilters.fuelType && normalizeFuelType(v.fuelType, v.engineName) !== activeFilters.fuelType) return false;
+    if (activeFilters.states.length > 0) {
+      const vState = String(v.state || '').trim().toUpperCase();
+      if (!activeFilters.states.includes(vState)) return false;
+    }
+
     const uiPrice = v.currentHighBid || v.buyNowPrice || 0;
-    if (uiPrice > activeFilters.maxPrice) return false;
+    if (activeFilters.maxPrice < 100000 && uiPrice > activeFilters.maxPrice) return false;
 
     // Modality filter: Match the selected modalities
     const hasLive = v.modalities.includes('Live Auction');
@@ -547,88 +696,331 @@ export default function App() {
               exit={{ height: 0, opacity: 0 }}
               className="border-t border-slate-200 bg-slate-50 overflow-hidden"
             >
-              <div className="p-6 flex flex-wrap gap-8 items-start">
-                
-                {/* Body Type Filter */}
-                <div>
-                  <h4 className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-3">Vehicle Type</h4>
-                  <select 
-                    value={activeFilters.bodyStyle}
-                    onChange={(e) => setActiveFilters({...activeFilters, bodyStyle: e.target.value})}
-                    className="p-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-motorx-red focus:border-motorx-red outline-none min-w-[150px]"
-                  >
-                    <option value="">All Types</option>
-                    {[...new Set(combinedInventory.map(v => v.bodyStyle).filter(Boolean))].sort().map(style => (
-                      <option key={style} value={style}>{style}</option>
-                    ))}
-                  </select>
-                </div>
+              <div className="p-6 space-y-6">
+                {(() => {
+                  const minY = adesaFacets.years?.min || 1995;
+                  const maxY = adesaFacets.years?.max || (new Date().getFullYear() + 1);
+                  const yearOptions = [];
+                  for (let y = maxY; y >= minY; y--) yearOptions.push(y);
 
-                {/* Max Price Filter */}
-                <div className="flex-1 min-w-[200px] max-w-[300px]">
-                  <div className="flex justify-between items-center mb-3">
-                    <h4 className="text-xs font-bold text-slate-500 uppercase tracking-widest">Max Bid Price</h4>
-                    <span className="font-black text-slate-900">{formatCurrency(activeFilters.maxPrice)}</span>
-                  </div>
-                  <input 
-                    type="range" 
-                    min="1000" max="100000" step="1000"
-                    value={activeFilters.maxPrice}
-                    onChange={(e) => setActiveFilters({...activeFilters, maxPrice: Number(e.target.value)})}
-                    className="w-full accent-motorx-red h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer"
-                  />
-                </div>
+                  const makeSet = new Set([
+                    ...(adesaFacets.makes || []),
+                    ...salvatoLots.map(v => String(v.makeName || '').trim()).filter(Boolean)
+                  ]);
+                  const makeOptions = Array.from(makeSet).sort((a, b) => a.localeCompare(b));
 
-                {/* Modalities Toggle */}
-                <div>
-                  <h4 className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-3">Modality</h4>
-                  <div className="flex gap-4">
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <input 
-                        type="checkbox" 
-                        checked={activeFilters.showLive}
-                        onChange={(e) => setActiveFilters({...activeFilters, showLive: e.target.checked})}
-                        className="w-4 h-4 text-motorx-red focus:ring-motorx-red rounded border-slate-300"
-                      />
-                      <span className="text-sm font-medium text-slate-700">Live Auction</span>
-                    </label>
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <input 
-                        type="checkbox" 
-                        checked={activeFilters.showBuyNow}
-                        onChange={(e) => setActiveFilters({...activeFilters, showBuyNow: e.target.checked})}
-                        className="w-4 h-4 text-motorx-red focus:ring-motorx-red rounded border-slate-300"
-                      />
-                      <span className="text-sm font-medium text-slate-700">Buy It Now</span>
-                    </label>
-                  </div>
-                </div>
+                  const modelSet = new Set([
+                    ...(activeFilters.make ? (adesaFacets.models || []) : []),
+                    ...(activeFilters.make
+                      ? salvatoLots
+                          .filter(v => String(v.makeName || '').trim().toUpperCase() === activeFilters.make.toUpperCase())
+                          .map(v => String(v.modelName || '').trim())
+                          .filter(Boolean)
+                      : [])
+                  ]);
+                  const modelOptions = Array.from(modelSet).sort((a, b) => a.localeCompare(b));
 
-                {/* Sale Channel Filter (ADESA Style) */}
-                <div>
-                  <h4 className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-3">Sale Channel</h4>
-                  <div className="flex gap-4">
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <input 
-                        type="checkbox" 
-                        checked={activeFilters.showTimed}
-                        onChange={(e) => setActiveFilters({...activeFilters, showTimed: e.target.checked})}
-                        className="w-4 h-4 text-motorx-red focus:ring-motorx-red rounded border-slate-300"
-                      />
-                      <span className="text-sm font-medium text-slate-700">Timed / Online</span>
-                    </label>
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <input 
-                        type="checkbox" 
-                        checked={activeFilters.showSimulcast}
-                        onChange={(e) => setActiveFilters({...activeFilters, showSimulcast: e.target.checked})}
-                        className="w-4 h-4 text-motorx-red focus:ring-motorx-red rounded border-slate-300"
-                      />
-                      <span className="text-sm font-medium text-slate-700">Simulcast (In-Lane)</span>
-                    </label>
-                  </div>
-                </div>
+                  const stateSet = new Set([
+                    ...(adesaFacets.states || []),
+                    ...salvatoLots.map(v => String(v.state || '').trim().toUpperCase()).filter(s => s.length >= 2 && s.length <= 3)
+                  ]);
+                  const stateOptions = Array.from(stateSet).sort((a, b) => a.localeCompare(b));
+                  const filteredStateOptions = stateSearch.trim()
+                    ? stateOptions.filter(st => st.includes(stateSearch.trim().toUpperCase()))
+                    : stateOptions;
 
+                  const hasAnyFilter = Boolean(
+                    activeFilters.vehicleType ||
+                    activeFilters.make ||
+                    activeFilters.model ||
+                    activeFilters.yearMin ||
+                    activeFilters.yearMax ||
+                    activeFilters.fuelType ||
+                    activeFilters.states.length > 0 ||
+                    activeFilters.maxPrice < 100000 ||
+                    !activeFilters.showLive ||
+                    !activeFilters.showBuyNow ||
+                    !activeFilters.showTimed ||
+                    !activeFilters.showSimulcast
+                  );
+
+                  return (
+                    <>
+                      {/* Row 1: Dropdown Filters */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 items-end">
+                        {/* Year Range */}
+                        <div>
+                          <h4 className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-2">Year Range</h4>
+                          <div className="grid grid-cols-2 gap-2">
+                            <select
+                              value={activeFilters.yearMin}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setActiveFilters(prev => ({
+                                  ...prev,
+                                  yearMin: val,
+                                  yearMax: prev.yearMax && val && Number(prev.yearMax) < Number(val) ? val : prev.yearMax
+                                }));
+                              }}
+                              className="p-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-motorx-red focus:border-motorx-red outline-none"
+                            >
+                              <option value="">From</option>
+                              {yearOptions.map(y => (
+                                <option key={`min-${y}`} value={y}>{y}</option>
+                              ))}
+                            </select>
+                            <select
+                              value={activeFilters.yearMax}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setActiveFilters(prev => ({
+                                  ...prev,
+                                  yearMax: val,
+                                  yearMin: prev.yearMin && val && Number(prev.yearMin) > Number(val) ? val : prev.yearMin
+                                }));
+                              }}
+                              className="p-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-motorx-red focus:border-motorx-red outline-none"
+                            >
+                              <option value="">To</option>
+                              {yearOptions.map(y => (
+                                <option key={`max-${y}`} value={y}>{y}</option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+
+                        {/* Make Dropdown */}
+                        <div>
+                          <h4 className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-2">Make</h4>
+                          <select
+                            value={activeFilters.make}
+                            onChange={(e) => setActiveFilters(prev => ({ ...prev, make: e.target.value, model: '' }))}
+                            className="w-full p-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-motorx-red focus:border-motorx-red outline-none"
+                          >
+                            <option value="">All Makes</option>
+                            {makeOptions.map(m => (
+                              <option key={m} value={m}>{m}</option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {/* Model Dropdown */}
+                        <div>
+                          <h4 className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-2">Model</h4>
+                          <select
+                            value={activeFilters.model}
+                            disabled={!activeFilters.make}
+                            onChange={(e) => setActiveFilters(prev => ({ ...prev, model: e.target.value }))}
+                            className="w-full p-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-motorx-red focus:border-motorx-red outline-none disabled:bg-slate-100 disabled:text-slate-400"
+                          >
+                            <option value="">{activeFilters.make ? 'All Models' : 'Select Make first'}</option>
+                            {modelOptions.map(mod => (
+                              <option key={mod} value={mod}>{mod}</option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {/* Vehicle Type Filter */}
+                        <div>
+                          <h4 className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-2">Vehicle Type</h4>
+                          <select
+                            value={activeFilters.vehicleType}
+                            onChange={(e) => setActiveFilters(prev => ({ ...prev, vehicleType: e.target.value }))}
+                            className="w-full p-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-motorx-red focus:border-motorx-red outline-none"
+                          >
+                            <option value="">All Types</option>
+                            {VEHICLE_TYPES.map(t => (
+                              <option key={t} value={t}>{t}</option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {/* Fuel Type Filter */}
+                        <div>
+                          <h4 className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-2">Fuel Type</h4>
+                          <select
+                            value={activeFilters.fuelType}
+                            onChange={(e) => setActiveFilters(prev => ({ ...prev, fuelType: e.target.value }))}
+                            className="w-full p-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-motorx-red focus:border-motorx-red outline-none"
+                          >
+                            <option value="">All Fuels</option>
+                            {FUEL_TYPES.map(f => (
+                              <option key={f} value={f}>{f}</option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {/* Location: States (Multi-Select Dropdown) */}
+                        <div className="relative" ref={statesMenuRef}>
+                          <h4 className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-2">Location (States)</h4>
+                          <button
+                            type="button"
+                            onClick={() => setShowStatesMenu(prev => !prev)}
+                            className="w-full p-2 border border-slate-300 rounded-lg text-sm bg-white flex items-center justify-between gap-2 hover:border-slate-400 focus:ring-2 focus:ring-motorx-red outline-none"
+                          >
+                            <span className="truncate text-left text-slate-700">
+                              {activeFilters.states.length === 0
+                                ? 'All States'
+                                : activeFilters.states.length <= 3
+                                  ? activeFilters.states.join(', ')
+                                  : `${activeFilters.states.length} States selected`}
+                            </span>
+                            <ChevronDown size={16} className="text-slate-400 shrink-0" />
+                          </button>
+
+                          {showStatesMenu && (
+                            <div className="absolute right-0 mt-1 w-64 bg-white border border-slate-200 rounded-xl shadow-xl z-40 p-2">
+                              <div className="flex items-center gap-1.5 mb-2">
+                                <input
+                                  type="text"
+                                  value={stateSearch}
+                                  onChange={(e) => setStateSearch(e.target.value)}
+                                  placeholder="Filter state (e.g. TX, FL)..."
+                                  className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg outline-none focus:border-motorx-red"
+                                />
+                                {activeFilters.states.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setActiveFilters(prev => ({ ...prev, states: [] }))}
+                                    className="px-2 py-1.5 text-xs font-semibold text-motorx-red hover:bg-red-50 rounded-lg shrink-0"
+                                  >
+                                    Clear
+                                  </button>
+                                )}
+                              </div>
+                              <div className="max-h-48 overflow-y-auto divide-y divide-slate-100">
+                                {filteredStateOptions.length === 0 ? (
+                                  <div className="py-3 text-center text-xs text-slate-400">No states found</div>
+                                ) : (
+                                  filteredStateOptions.map(st => {
+                                    const checked = activeFilters.states.includes(st);
+                                    return (
+                                      <label
+                                        key={st}
+                                        className="flex items-center gap-2.5 px-2 py-1.5 text-sm text-slate-700 hover:bg-slate-50 cursor-pointer rounded"
+                                      >
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          onChange={() => {
+                                            setActiveFilters(prev => ({
+                                              ...prev,
+                                              states: checked
+                                                ? prev.states.filter(x => x !== st)
+                                                : [...prev.states, st]
+                                            }));
+                                          }}
+                                          className="w-4 h-4 text-motorx-red focus:ring-motorx-red rounded border-slate-300"
+                                        />
+                                        <span className="font-medium">{st}</span>
+                                      </label>
+                                    );
+                                  })
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Row 2: Price, Modality, Sale Channel & Reset */}
+                      <div className="pt-4 border-t border-slate-100 flex flex-wrap gap-8 items-center justify-between">
+                        <div className="flex flex-wrap gap-8 items-start flex-1">
+                          {/* Max Price Filter */}
+                          <div className="flex-1 min-w-[200px] max-w-[300px]">
+                            <div className="flex justify-between items-center mb-2">
+                              <h4 className="text-xs font-bold text-slate-500 uppercase tracking-widest">Max Bid Price</h4>
+                              <span className="font-black text-slate-900">
+                                {activeFilters.maxPrice >= 100000 ? 'No Limit' : formatCurrency(activeFilters.maxPrice)}
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min="1000" max="100000" step="1000"
+                              value={activeFilters.maxPrice}
+                              onChange={(e) => setActiveFilters(prev => ({ ...prev, maxPrice: Number(e.target.value) }))}
+                              className="w-full accent-motorx-red h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer"
+                            />
+                          </div>
+
+                          {/* Modalities Toggle */}
+                          <div>
+                            <h4 className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-2">Modality</h4>
+                            <div className="flex gap-4">
+                              <label className="flex items-center gap-2 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={activeFilters.showLive}
+                                  onChange={(e) => setActiveFilters(prev => ({ ...prev, showLive: e.target.checked }))}
+                                  className="w-4 h-4 text-motorx-red focus:ring-motorx-red rounded border-slate-300"
+                                />
+                                <span className="text-sm font-medium text-slate-700">Live Auction</span>
+                              </label>
+                              <label className="flex items-center gap-2 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={activeFilters.showBuyNow}
+                                  onChange={(e) => setActiveFilters(prev => ({ ...prev, showBuyNow: e.target.checked }))}
+                                  className="w-4 h-4 text-motorx-red focus:ring-motorx-red rounded border-slate-300"
+                                />
+                                <span className="text-sm font-medium text-slate-700">Buy It Now</span>
+                              </label>
+                            </div>
+                          </div>
+
+                          {/* Sale Channel Filter (ADESA Style) */}
+                          <div>
+                            <h4 className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-2">Sale Channel</h4>
+                            <div className="flex gap-4">
+                              <label className="flex items-center gap-2 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={activeFilters.showTimed}
+                                  onChange={(e) => setActiveFilters(prev => ({ ...prev, showTimed: e.target.checked }))}
+                                  className="w-4 h-4 text-motorx-red focus:ring-motorx-red rounded border-slate-300"
+                                />
+                                <span className="text-sm font-medium text-slate-700">Timed / Online</span>
+                              </label>
+                              <label className="flex items-center gap-2 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={activeFilters.showSimulcast}
+                                  onChange={(e) => setActiveFilters(prev => ({ ...prev, showSimulcast: e.target.checked }))}
+                                  className="w-4 h-4 text-motorx-red focus:ring-motorx-red rounded border-slate-300"
+                                />
+                                <span className="text-sm font-medium text-slate-700">Simulcast (In-Lane)</span>
+                              </label>
+                            </div>
+                          </div>
+                        </div>
+
+                        {hasAnyFilter && (
+                          <button
+                            type="button"
+                            onClick={() => setActiveFilters({
+                              vehicleType: '',
+                              make: '',
+                              model: '',
+                              yearMin: '',
+                              yearMax: '',
+                              fuelType: '',
+                              states: [],
+                              maxPrice: 100000,
+                              showLive: true,
+                              showBuyNow: true,
+                              showTimed: true,
+                              showSimulcast: true
+                            })}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-600 hover:text-motorx-red bg-slate-100 hover:bg-red-50 rounded-lg transition-colors"
+                          >
+                            <RotateCcw size={14} />
+                            Clear Filters
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             </motion.div>
           )}

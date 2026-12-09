@@ -174,6 +174,7 @@ function normalizeSalvatoLot(lot) {
     interiorColor: "N/A",
     transmission: lot.transmissionStyle || "Automatic",
     drivetrain: lot.driveType || "N/A",
+    fuelType: lot.fuelType || "",
     engineName: lot.engineDescription || (lot.engineDisplacementLiters ? `${lot.engineDisplacementLiters}L ${lot.engineConfiguration || ""}`.trim() : "N/A"),
     vehicleGrade: null,
     condition,
