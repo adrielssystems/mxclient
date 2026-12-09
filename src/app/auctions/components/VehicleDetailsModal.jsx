@@ -324,8 +324,12 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
   };
 
   const salvatoStatusUpper = String(liveSalvatoStatus || '').toUpperCase();
+  const isSalvatoScheduledStatus =
+    isSalvatoVehicle && (salvatoStatusUpper === 'COMING_SOON' || salvatoStatusUpper === 'NOT_SCHEDULED');
   const isSalvatoBiddingBlocked =
-    isSalvatoVehicle && Boolean(salvatoStatusUpper) && salvatoStatusUpper !== 'IN_PROGRESS';
+    isSalvatoVehicle &&
+    Boolean(salvatoStatusUpper) &&
+    !['IN_PROGRESS', 'COMING_SOON', 'NOT_SCHEDULED'].includes(salvatoStatusUpper);
 
   // Strictly integer parsed amount (no decimals / non-rationals)
   const parsedBid = Math.round(Number(proxyBidInput.replace(/[^0-9]/g, '')) || 0);
@@ -688,26 +692,66 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
                     </span>
                   </div>
 
+                  {isSalvatoScheduledStatus && (
+                    <div className="p-2.5 bg-indigo-50 border border-indigo-200 rounded-lg text-xs font-semibold text-indigo-800 flex items-center gap-2">
+                      <Clock className="w-4 h-4 text-indigo-600 shrink-0" />
+                      <span>
+                        Pre-Bid Mode ({salvatoStatusUpper.replace('_', ' ')}): Your max bid will be scheduled and automatically submitted to Salvato as soon as the auction goes live. You can cancel anytime before it starts.
+                      </span>
+                    </div>
+                  )}
+
                   {isSalvatoBiddingBlocked && (
                     <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-xs font-semibold text-amber-800 flex items-center gap-2">
                       <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
                       <span>
-                        {salvatoStatusUpper === 'COMING_SOON'
-                          ? 'This Salvato auction has not started yet (COMING SOON). Bidding opens when IN PROGRESS.'
-                          : `Bidding is closed for this Salvato lot (Status: ${salvatoStatusUpper}).`}
+                        {`Bidding is closed for this Salvato lot (Status: ${salvatoStatusUpper}).`}
                       </span>
                     </div>
                   )}
 
                   {existingBid && (
-                    <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between">
+                    <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between gap-2">
                       <div>
                         <span className="text-[11px] font-bold text-slate-500 uppercase block">My Maximum Proxy Bid</span>
                         <span className="text-lg font-black text-slate-800">{formatCurrency(existingBid.max_proxy_bid)}</span>
                       </div>
-                      <span className={`px-2.5 py-1 rounded text-xs font-bold uppercase ${existingBid.status === 'WINNING' ? 'bg-emerald-100 text-emerald-800 border border-emerald-200' : 'bg-amber-100 text-amber-800 border border-amber-200'}`}>
-                        {existingBid.status === 'WINNING' ? 'Winning (MotorX Priority)' : existingBid.status}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className={`px-2.5 py-1 rounded text-xs font-bold uppercase ${
+                          existingBid.status === 'WINNING'
+                            ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                            : existingBid.status === 'SCHEDULED'
+                              ? 'bg-indigo-100 text-indigo-800 border border-indigo-200'
+                              : 'bg-amber-100 text-amber-800 border border-amber-200'
+                        }`}>
+                          {existingBid.status === 'WINNING'
+                            ? 'Winning (MotorX Priority)'
+                            : existingBid.status === 'SCHEDULED'
+                              ? 'Scheduled (Auto-Bid)'
+                              : existingBid.status}
+                        </span>
+                        {existingBid.status === 'SCHEDULED' && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (!window.confirm('Cancel your scheduled bid before the auction starts?')) return;
+                              try {
+                                const res = await fetch(`/api/auctions/bids?id=${encodeURIComponent(existingBid.id)}`, { method: 'DELETE' });
+                                const data = await res.json().catch(() => ({}));
+                                if (!res.ok) throw new Error(data.error || 'Failed to cancel');
+                                toast.success(data.message || 'Scheduled bid cancelled.');
+                                setExistingBid(null);
+                                if (onBidSuccess) onBidSuccess();
+                              } catch (err) {
+                                toast.error(err.message);
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded text-xs font-bold uppercase bg-white hover:bg-red-50 text-red-600 border border-red-200 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )}
 
@@ -922,7 +966,9 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
               {isSubmittingBid ? (
                 <>Recording Bid...</>
               ) : isSalvatoBiddingBlocked ? (
-                <>{salvatoStatusUpper === 'COMING_SOON' ? 'Auction Coming Soon' : 'Bidding Closed'}</>
+                <>Bidding Closed</>
+              ) : isSalvatoScheduledStatus ? (
+                <>{existingBid ? 'Update Scheduled Bid' : 'Schedule Bid'} <Clock className="w-4 h-4" /></>
               ) : existingBid ? (
                 <>Increase Bid <TrendingUp className="w-4 h-4" /></>
               ) : (

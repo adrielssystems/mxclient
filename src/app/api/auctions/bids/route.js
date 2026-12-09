@@ -173,6 +173,7 @@ export async function POST(request) {
             // 4. LIVE SALVATO API BIDDING (when auction_source is Salvato)
             const isSalvato = isSalvatoSource(auction_source, lot_number, raw_vehicle_details);
             let salvatoLiveResult = null;
+            let isSalvatoScheduled = false;
             let resolvedBidStatus = 'WINNING';
 
             if (isSalvato) {
@@ -202,33 +203,56 @@ export async function POST(request) {
                 });
 
                 if (!salvatoLiveResult.ok) {
-                    const salvatoErrMsg = salvatoLiveResult.error || "Salvato rejected the live bid.";
-                    try {
-                        await tx`
-                            INSERT INTO auction_bid_events (
-                                vin, lot_number, auction_source, action,
-                                previous_max_bid, new_max_bid, client_id, client_name, client_email,
-                                ip_address, user_agent, device_info, request_status, error_reason
-                            ) VALUES (
-                                ${vin}, ${String(salvatoLotId)}, 'Salvato', ${ownPreviousBid ? 'INCREASE_BID' : 'PROXY_BID'},
-                                ${ownPreviousBid?.max_proxy_bid || null}, ${proposedMaxBid}, ${clientId}, ${clientUser.name || null}, ${clientUser.email || null},
-                                ${clientIp}, ${userAgentHeader || null}, ${JSON.stringify(deviceInfo)}, 'SALVATO_REJECTED', ${salvatoErrMsg}
-                            )
-                        `;
-                    } catch (auditErr) {
-                        console.warn("[Auction Audit Event Warning]:", auditErr.message);
-                    }
+                    const isPreBidSchedule =
+                        salvatoLiveResult.code === 'LOT_COMING_SOON' ||
+                        salvatoLiveResult.code === 'LOT_NOT_SCHEDULED';
 
-                    return {
-                        error: salvatoErrMsg,
-                        code: salvatoLiveResult.code || 'SALVATO_BID_REJECTED',
-                        salvatoStatus: salvatoLiveResult.status || 400,
-                        status: salvatoLiveResult.status >= 400 && salvatoLiveResult.status < 500 ? salvatoLiveResult.status : 400,
-                    };
+                    if (isPreBidSchedule) {
+                        // Queue bid locally as SCHEDULED; Appmx2 scheduler will auto-submit when lot transitions to IN_PROGRESS
+                        isSalvatoScheduled = true;
+                        resolvedBidStatus = 'SCHEDULED';
+                        salvatoLiveResult = {
+                            ok: true,
+                            scheduled: true,
+                            environment: salvatoLiveResult.environment || ((process.env.VITE_SALVATO_API_URL || process.env.SALVATO_API_URL || '').includes('stage.') ? 'staging' : 'production'),
+                            lotId: String(salvatoLotId),
+                            lotStatus: salvatoLiveResult.lotStatus || 'COMING_SOON',
+                            lotEndDate: salvatoLiveResult.lotEndDate || null,
+                            state: {
+                                currentPrice: salvatoLiveResult.currentPrice ?? 0,
+                                maxBid: proposedMaxBid,
+                                isWinning: null,
+                            },
+                        };
+                    } else {
+                        const salvatoErrMsg = salvatoLiveResult.error || "Salvato rejected the live bid.";
+                        try {
+                            await tx`
+                                INSERT INTO auction_bid_events (
+                                    vin, lot_number, auction_source, action,
+                                    previous_max_bid, new_max_bid, client_id, client_name, client_email,
+                                    ip_address, user_agent, device_info, request_status, error_reason
+                                ) VALUES (
+                                    ${vin}, ${String(salvatoLotId)}, 'Salvato', ${ownPreviousBid ? 'INCREASE_BID' : 'PROXY_BID'},
+                                    ${ownPreviousBid?.max_proxy_bid || null}, ${proposedMaxBid}, ${clientId}, ${clientUser.name || null}, ${clientUser.email || null},
+                                    ${clientIp}, ${userAgentHeader || null}, ${JSON.stringify(deviceInfo)}, 'SALVATO_REJECTED', ${salvatoErrMsg}
+                                )
+                            `;
+                        } catch (auditErr) {
+                            console.warn("[Auction Audit Event Warning]:", auditErr.message);
+                        }
+
+                        return {
+                            error: salvatoErrMsg,
+                            code: salvatoLiveResult.code || 'SALVATO_BID_REJECTED',
+                            salvatoStatus: salvatoLiveResult.status || 400,
+                            status: salvatoLiveResult.status >= 400 && salvatoLiveResult.status < 500 ? salvatoLiveResult.status : 400,
+                        };
+                    }
                 }
 
                 // If Salvato accepted the bid but another external bidder already holds a higher proxy bid
-                if (salvatoLiveResult.state && salvatoLiveResult.state.isWinning === false) {
+                if (!isSalvatoScheduled && salvatoLiveResult.state && salvatoLiveResult.state.isWinning === false) {
                     resolvedBidStatus = 'OUTBID';
                 }
             }
@@ -253,14 +277,15 @@ export async function POST(request) {
                 ...(salvatoLiveResult ? {
                     lotId: salvatoLiveResult.lotId,
                     salvato_live: {
+                        scheduled: isSalvatoScheduled,
                         environment: salvatoLiveResult.environment,
                         lotId: salvatoLiveResult.lotId,
                         lotStatus: salvatoLiveResult.lotStatus,
                         lotEndDate: salvatoLiveResult.lotEndDate,
-                        sentPayload: salvatoLiveResult.sentPayload,
+                        sentPayload: salvatoLiveResult.sentPayload || null,
                         currentPrice: salvatoLiveResult.state?.currentPrice ?? null,
                         maxBid: salvatoLiveResult.state?.maxBid ?? proposedMaxBid,
-                        isWinning: salvatoLiveResult.state?.isWinning ?? true,
+                        isWinning: salvatoLiveResult.state?.isWinning ?? (isSalvatoScheduled ? null : true),
                         syncedAt: new Date().toISOString(),
                     }
                 } : {})
@@ -308,7 +333,7 @@ export async function POST(request) {
                     ) VALUES (
                         ${activeBid.id}, ${vin}, ${lot_number ? String(lot_number) : null}, ${auction_source || 'ADESA'}, ${actionType},
                         ${prevAmount || null}, ${proposedMaxBid}, ${clientId}, ${clientUser.name || null}, ${clientUser.email || null},
-                        ${clientIp}, ${userAgentHeader || null}, ${JSON.stringify(deviceInfo)}, ${salvatoLiveResult ? 'SALVATO_ACCEPTED' : 'ACCEPTED'}
+                        ${clientIp}, ${userAgentHeader || null}, ${JSON.stringify(deviceInfo)}, ${isSalvatoScheduled ? 'SALVATO_SCHEDULED' : (salvatoLiveResult ? 'SALVATO_ACCEPTED' : 'ACCEPTED')}
                     )
                 `;
             } catch (auditErr) {
@@ -320,21 +345,25 @@ export async function POST(request) {
                 : `Maximum Proxy Bid of $${proposedMaxBid.toLocaleString()} successfully placed.`;
 
             const liveMsg = salvatoLiveResult
-                ? (resolvedBidStatus === 'OUTBID'
-                    ? `Bid sent to Salvato, but another bidder holds a higher max bid (current price: $${(salvatoLiveResult.state?.currentPrice ?? 0).toLocaleString()}). Increase your max bid to take the lead.`
-                    : `${baseMsg} Live on Salvato (${salvatoLiveResult.environment}) — current price: $${(salvatoLiveResult.state?.currentPrice ?? proposedMaxBid).toLocaleString()}.`)
+                ? (isSalvatoScheduled
+                    ? `Your bid of $${proposedMaxBid.toLocaleString()} is SCHEDULED and will be automatically submitted to Salvato as soon as this lot goes live (IN PROGRESS). You can cancel anytime before it starts.`
+                    : resolvedBidStatus === 'OUTBID'
+                        ? `Bid sent to Salvato, but another bidder holds a higher max bid (current price: $${(salvatoLiveResult.state?.currentPrice ?? 0).toLocaleString()}). Increase your max bid to take the lead.`
+                        : `${baseMsg} Live on Salvato (${salvatoLiveResult.environment}) — current price: $${(salvatoLiveResult.state?.currentPrice ?? proposedMaxBid).toLocaleString()}.`)
                 : baseMsg;
 
             return {
                 success: true,
+                scheduled: isSalvatoScheduled,
                 actionType,
                 bid: activeBid,
                 salvatoLive: salvatoLiveResult ? {
+                    scheduled: isSalvatoScheduled,
                     environment: salvatoLiveResult.environment,
                     lotId: salvatoLiveResult.lotId,
                     currentPrice: salvatoLiveResult.state?.currentPrice ?? null,
                     maxBid: salvatoLiveResult.state?.maxBid ?? proposedMaxBid,
-                    isWinning: salvatoLiveResult.state?.isWinning ?? true,
+                    isWinning: salvatoLiveResult.state?.isWinning ?? (isSalvatoScheduled ? null : true),
                     lotEndDate: salvatoLiveResult.lotEndDate,
                 } : null,
                 message: liveMsg,
@@ -531,14 +560,14 @@ export async function GET(request) {
             query = auctionsSql`
                 SELECT * FROM auction_proxy_bids
                 WHERE client_id = ${clientId} 
-                  AND status IN ('WINNING', 'MX_OUTBID', 'OUTBID', 'BID_PENDING', 'PURCHASE_PENDING', 'RESULT_PENDING')
+                  AND status IN ('SCHEDULED', 'WINNING', 'MX_OUTBID', 'OUTBID', 'BID_PENDING', 'PURCHASE_PENDING', 'RESULT_PENDING')
                 ORDER BY updated_at DESC
             `;
         } else {
             query = auctionsSql`
                 SELECT * FROM auction_proxy_bids
                 WHERE client_id = ${clientId} 
-                  AND status IN ('WON', 'LOST')
+                  AND status IN ('WON', 'LOST', 'CANCELLED')
                 ORDER BY updated_at DESC
             `;
         }
@@ -548,5 +577,115 @@ export async function GET(request) {
     } catch (err) {
         console.error("[Auction Proxy Bids GET Error]:", err);
         return Response.json({ error: "Failed to fetch bids" }, { status: 500 });
+    }
+}
+
+/**
+ * DELETE /api/auctions/bids?id=... (or &vin=...)
+ * Cancel a SCHEDULED proxy bid before it has been submitted to the live auction.
+ */
+export async function DELETE(request) {
+    try {
+        const resolved = await resolveClientId(request);
+        if (resolved.error) {
+            return Response.json({ error: resolved.error }, { status: resolved.status });
+        }
+
+        const { clientId, clientUser } = resolved;
+        const { searchParams } = new URL(request.url);
+        const bidId = searchParams.get("id");
+        const vinParam = searchParams.get("vin");
+
+        if (!bidId && !vinParam) {
+            return Response.json({ error: "Bid id or vin is required." }, { status: 400 });
+        }
+
+        const rows = bidId
+            ? await auctionsSql`
+                SELECT * FROM auction_proxy_bids
+                WHERE id = ${parseInt(bidId, 10)} AND client_id = ${clientId}
+                LIMIT 1
+            `
+            : await auctionsSql`
+                SELECT * FROM auction_proxy_bids
+                WHERE UPPER(vin) = ${String(vinParam).trim().toUpperCase()} AND client_id = ${clientId}
+                LIMIT 1
+            `;
+
+        const bid = rows[0];
+        if (!bid) {
+            return Response.json({ error: "Bid not found." }, { status: 404 });
+        }
+
+        if (String(bid.status || "").toUpperCase() !== "SCHEDULED") {
+            return Response.json({
+                error: "Only scheduled bids that have not entered the live auction yet can be cancelled.",
+                code: "CANNOT_CANCEL_LIVE_BID",
+            }, { status: 409 });
+        }
+
+        await auctionsSql`
+            UPDATE auction_proxy_bids
+            SET status = 'CANCELLED',
+                current_internal_priority = FALSE,
+                lost_reason = 'CANCELLED_BY_CLIENT',
+                updated_at = NOW()
+            WHERE id = ${bid.id}
+        `;
+
+        try {
+            await auctionsSql`
+                INSERT INTO auction_bid_events (
+                    proxy_bid_id, vin, lot_number, auction_source, action,
+                    previous_max_bid, new_max_bid, client_id, client_name, client_email,
+                    request_status
+                ) VALUES (
+                    ${bid.id}, ${bid.vin}, ${bid.lot_number || null}, ${bid.auction_source || 'Salvato'}, 'CANCEL_SCHEDULED_BID',
+                    ${bid.max_proxy_bid}, ${bid.max_proxy_bid}, ${clientId}, ${clientUser.name || null}, ${clientUser.email || null},
+                    'CANCELLED'
+                )
+            `;
+        } catch (auditErr) {
+            console.warn("[Cancel Bid Event Warning]:", auditErr.message);
+        }
+
+        // Cancel corresponding PENDING record in auction_purchases
+        try {
+            await sql`
+                UPDATE auction_purchases
+                SET status = 'CANCELLED',
+                    notes = CONCAT(COALESCE(notes, ''), CASE WHEN COALESCE(notes, '') = '' THEN '' ELSE ' | ' END, 'Scheduled bid cancelled by client'),
+                    updated_at = NOW()
+                WHERE user_id = ${clientUser.id}
+                  AND UPPER(vin) = ${String(bid.vin).toUpperCase()}
+                  AND status = 'PENDING'
+            `;
+        } catch (syncErr) {
+            console.warn("[Cancel Bid Purchase Sync Warning]:", syncErr.message);
+        }
+
+        logCustomerActivity({
+            activity_type: 'BID_CANCELLED',
+            client_id: clientUser.id,
+            placed_by_name: clientUser.name || clientUser.email,
+            placed_by_email: clientUser.email,
+            placed_by_role: resolved.isImpersonating ? 'ADMIN_IMPERSONATING' : 'CLIENT',
+            vin: bid.vin,
+            lot_number: bid.lot_number ? String(bid.lot_number) : null,
+            account_source: (bid.auction_source || 'SALVATO').toUpperCase(),
+            bid_amount: Number(bid.max_proxy_bid || 0),
+            status: 'CANCELLED',
+            raw_details: { proxy_bid_id: bid.id, reason: 'Cancelled by client before live auction start' }
+        }).catch(() => {});
+
+        return Response.json({
+            success: true,
+            message: "Scheduled bid cancelled successfully.",
+            bidId: bid.id,
+            vin: bid.vin,
+        });
+    } catch (err) {
+        console.error("[Auction Proxy Bids DELETE Error]:", err);
+        return Response.json({ error: err.message || "Failed to cancel bid" }, { status: 500 });
     }
 }

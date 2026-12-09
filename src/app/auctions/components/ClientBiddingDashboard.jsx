@@ -66,8 +66,41 @@ export default function ClientBiddingDashboard({ onOpenVehicleModal }) {
 
   const formatCurrency = (val) => `$${Number(val || 0).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
 
+  const [cancellingBidId, setCancellingBidId] = useState(null);
+
+  const handleCancelScheduledBid = async (bid) => {
+    if (!bid?.id) return;
+    const confirmed = window.confirm(
+      `Cancel your scheduled bid of ${formatCurrency(bid.max_proxy_bid)} on ${bid.vin}? It has not been sent to Salvato yet.`
+    );
+    if (!confirmed) return;
+
+    setCancellingBidId(bid.id);
+    try {
+      const res = await fetch(`/api/auctions/bids?id=${encodeURIComponent(bid.id)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to cancel scheduled bid');
+      }
+      toast.success(data.message || 'Scheduled bid cancelled.');
+      fetchAllData();
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setCancellingBidId(null);
+    }
+  };
+
   const getStatusBadge = (status) => {
     switch (status) {
+      case 'SCHEDULED':
+        return (
+          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-black bg-indigo-100 text-indigo-800 border border-indigo-300">
+            <Clock className="w-3.5 h-3.5" /> SCHEDULED (AUTO-BID)
+          </span>
+        );
       case 'WINNING':
         return (
           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
@@ -96,6 +129,12 @@ export default function ClientBiddingDashboard({ onOpenVehicleModal }) {
         return (
           <span className="inline-flex items-center gap-1 px-3 py-1 rounded-md text-xs font-black bg-slate-200 text-slate-700">
             LOST
+          </span>
+        );
+      case 'CANCELLED':
+        return (
+          <span className="inline-flex items-center gap-1 px-3 py-1 rounded-md text-xs font-black bg-slate-100 text-slate-500 border border-slate-200">
+            <XCircle className="w-3.5 h-3.5" /> CANCELLED
           </span>
         );
       default:
@@ -210,14 +249,26 @@ export default function ClientBiddingDashboard({ onOpenVehicleModal }) {
                           {getStatusBadge(bid.status)}
                           <span className="text-[10px] text-slate-400">Updated: {new Date(bid.updated_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
                         </div>
-                        {onOpenVehicleModal && (
-                          <button
-                            onClick={() => onOpenVehicleModal(bid)}
-                            className="px-3.5 py-2 bg-motorx-red hover:bg-motorx-red-dark text-white rounded-lg text-xs font-bold uppercase tracking-wider transition-all cursor-pointer shadow"
-                          >
-                            Increase Bid
-                          </button>
-                        )}
+                        <div className="flex items-center gap-2">
+                          {bid.status === 'SCHEDULED' && (
+                            <button
+                              type="button"
+                              disabled={cancellingBidId === bid.id}
+                              onClick={() => handleCancelScheduledBid(bid)}
+                              className="px-3 py-2 bg-white hover:bg-red-50 text-red-600 border border-red-200 rounded-lg text-xs font-bold uppercase tracking-wider transition-all cursor-pointer disabled:opacity-50"
+                            >
+                              {cancellingBidId === bid.id ? 'Cancelling...' : 'Cancel Bid'}
+                            </button>
+                          )}
+                          {onOpenVehicleModal && (
+                            <button
+                              onClick={() => onOpenVehicleModal(bid)}
+                              className="px-3.5 py-2 bg-motorx-red hover:bg-motorx-red-dark text-white rounded-lg text-xs font-bold uppercase tracking-wider transition-all cursor-pointer shadow"
+                            >
+                              Increase Bid
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   );
