@@ -99,23 +99,30 @@ async function fetchRawLotsFromSalvato() {
     console.warn("[Salvato API] Active auctions fetch warning:", err.message);
   }
 
-  // 2. Supplement with general /lots catalog when active auctions have few lots (excluding SOLD)
-  if (byId.size < 50) {
-    try {
-      const res = await fetch(`${SALVATO_API_URL}/lots?limit=200`, { headers });
-      if (res.ok) {
-        const data = await res.json();
-        const rawList = Array.isArray(data.data) ? data.data : [];
-        for (const lot of rawList) {
-          const st = String(lot?.status || "").toUpperCase();
-          if (lot?.id != null && st !== "SOLD" && !byId.has(String(lot.id))) {
-            byId.set(String(lot.id), lot);
-          }
+  // 2. Always paginate general /lots catalog to include all active & NOT_SCHEDULED lots (excluding SOLD)
+  try {
+    const pageLimit = 100;
+    let offset = 0;
+    let total = Infinity;
+    while (offset < total && offset < 2000) {
+      const res = await fetch(`${SALVATO_API_URL}/lots?limit=${pageLimit}&offset=${offset}`, { headers });
+      if (!res.ok) break;
+      const data = await res.json();
+      const rawList = Array.isArray(data.data) ? data.data : [];
+      if (typeof data.meta?.total === "number") {
+        total = data.meta.total;
+      }
+      for (const lot of rawList) {
+        const st = String(lot?.status || "").toUpperCase();
+        if (lot?.id != null && st !== "SOLD" && !byId.has(String(lot.id))) {
+          byId.set(String(lot.id), lot);
         }
       }
-    } catch (err) {
-      console.warn("[Salvato API] Fallback /lots fetch warning:", err.message);
+      if (rawList.length < pageLimit) break;
+      offset += pageLimit;
     }
+  } catch (err) {
+    console.warn("[Salvato API] Catalog /lots fetch warning:", err.message);
   }
 
   const combined = Array.from(byId.values());
