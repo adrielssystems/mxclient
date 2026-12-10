@@ -701,9 +701,11 @@ export default function App() {
           <span className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider shrink-0 border ${
             vehicle.isRealSalvato
               ? 'bg-amber-50 text-amber-700 border-amber-200'
-              : 'bg-blue-50 text-blue-700 border-blue-200'
+              : vehicle.isRealPipeline
+                ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                : 'bg-blue-50 text-blue-700 border-blue-200'
           }`}>
-            {vehicle.isRealSalvato ? 'SALVATO' : 'ADESA'}
+            {vehicle.isRealSalvato ? 'SALVATO' : vehicle.isRealPipeline ? 'PIPELINE' : 'ADESA'}
           </span>
         </div>
         
@@ -1407,7 +1409,7 @@ export default function App() {
         )}
         
         {/* If no data found matching filters */}
-        {activeTab !== 'Salvato' && sections.length === 0 && (
+        {activeTab !== 'Salvato' && activeTab !== 'Pipeline' && activeTab !== 'My Bids & Watchlist' && sections.length === 0 && (
           <div className="text-center py-20 text-slate-500 bg-white border border-slate-200 rounded-xl shadow-sm max-w-xl mx-auto my-8">
             <h3 className="font-bold text-lg text-slate-700">No vehicles match your active filters</h3>
             <p className="text-sm mt-1 text-slate-500">
@@ -1417,7 +1419,13 @@ export default function App() {
             </p>
             <button
               onClick={() => setActiveFilters({
-                bodyStyle: '',
+                vehicleType: '',
+                make: '',
+                model: '',
+                yearMin: '',
+                yearMax: '',
+                fuelType: '',
+                states: [],
                 maxPrice: 100000,
                 showLive: true,
                 showBuyNow: true,
