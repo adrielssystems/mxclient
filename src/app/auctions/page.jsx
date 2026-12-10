@@ -4,6 +4,7 @@ import { Search, Filter, Clock, MapPin, Calculator, ChevronRight, ShieldCheck, A
 import useUser from "@/utils/useUser";
 import { fetchSalvatoInventory, fetchAllInventory } from './services/salvatoApi';
 import { fetchAdesaInventory } from './services/adesaApi';
+import { fetchPipelineInventory } from './services/pipelineApi';
 import VehicleDetailsModal from './components/VehicleDetailsModal';
 import ClientBiddingDashboard from './components/ClientBiddingDashboard';
 
@@ -82,6 +83,19 @@ export default function App() {
   const [adesaTotalPages, setAdesaTotalPages] = useState(1);
   const [adesaTotalItems, setAdesaTotalItems] = useState(0);
 
+  // EDGE Pipeline State
+  const [pipelineLots, setPipelineLots] = useState([]);
+  const [loadingPipeline, setLoadingPipeline] = useState(false);
+  const [pipelinePage, setPipelinePage] = useState(1);
+  const [pipelineTotalPages, setPipelineTotalPages] = useState(1);
+  const [pipelineTotalItems, setPipelineTotalItems] = useState(0);
+  const [pipelineFacets, setPipelineFacets] = useState({
+    makes: [],
+    models: [],
+    states: [],
+    years: { min: 1995, max: new Date().getFullYear() + 1 }
+  });
+
   // Fetch Salvato Inventory
   useEffect(() => {
     if (userLoading || (user && user.can_access_auctions !== true)) return;
@@ -104,6 +118,7 @@ export default function App() {
     const timer = setTimeout(() => {
       setDebouncedSearch(searchTerm.trim());
       setAdesaPage(1);
+      setPipelinePage(1);
     }, 350);
     return () => clearTimeout(timer);
   }, [searchTerm]);
@@ -120,6 +135,7 @@ export default function App() {
 
   useEffect(() => {
     setAdesaPage(1);
+    setPipelinePage(1);
   }, [
     activeFilters.vehicleType,
     activeFilters.make,
@@ -219,6 +235,84 @@ export default function App() {
     userLoading
   ]);
 
+  // Fetch EDGE Pipeline Inventory
+  useEffect(() => {
+    if (userLoading || (user && user.can_access_auctions !== true)) return;
+    if (activeTab !== 'Pipeline' && activeTab !== 'All Auctions') return;
+    if (activeTab === 'Pipeline' && mainRef.current) {
+      mainRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    setLoadingPipeline(true);
+    const params = { limit: 50, page: pipelinePage };
+    if (!activeFilters.showLive && activeFilters.showBuyNow) params.buyNow = 'true';
+    if (activeFilters.vehicleType) params.vehicleType = activeFilters.vehicleType;
+    if (activeFilters.make) params.make = activeFilters.make;
+    if (activeFilters.model) params.model = activeFilters.model;
+    if (activeFilters.fuelType) params.fuelType = activeFilters.fuelType;
+    if (activeFilters.states.length > 0) params.states = activeFilters.states.join(',');
+    if (!activeFilters.showTimed) params.timed = 'false';
+    if (!activeFilters.showSimulcast) params.simulcast = 'false';
+
+    let effectiveYearMin = activeFilters.yearMin ? parseInt(activeFilters.yearMin, 10) : null;
+    let effectiveYearMax = activeFilters.yearMax ? parseInt(activeFilters.yearMax, 10) : null;
+
+    const parsedSearch = debouncedSearch ? parseSmartSearch(debouncedSearch) : null;
+    if (parsedSearch) {
+      if (parsedSearch.minYear) effectiveYearMin = effectiveYearMin ? Math.max(effectiveYearMin, parsedSearch.minYear) : parsedSearch.minYear;
+      if (parsedSearch.maxYear) effectiveYearMax = effectiveYearMax ? Math.min(effectiveYearMax, parsedSearch.maxYear) : parsedSearch.maxYear;
+      const textWords = parsedSearch.text.filter(w => !w.startsWith('grade '));
+      if (textWords.length > 0) params.search = textWords.join(' ');
+      if (parsedSearch.maxPrice) {
+        params.maxPrice = activeFilters.maxPrice < 100000
+          ? Math.min(parsedSearch.maxPrice, activeFilters.maxPrice)
+          : parsedSearch.maxPrice;
+      } else if (activeFilters.maxPrice < 100000) {
+        params.maxPrice = activeFilters.maxPrice;
+      }
+    } else if (activeFilters.maxPrice < 100000) {
+      params.maxPrice = activeFilters.maxPrice;
+    }
+
+    if (effectiveYearMin) params.yearMin = effectiveYearMin;
+    if (effectiveYearMax) params.yearMax = effectiveYearMax;
+
+    fetchPipelineInventory(params)
+      .then(data => {
+        if (!data || !data.vehicles) return;
+        setPipelineLots(data.vehicles);
+        setPipelineTotalPages(data.pagination?.totalPages || 1);
+        setPipelineTotalItems(data.pagination?.total || 0);
+        if (data.facets) {
+          setPipelineFacets(prev => ({
+            makes: data.facets.makes || prev.makes,
+            models: activeFilters.make ? (data.facets.models || []) : [],
+            states: data.facets.states || prev.states,
+            years: data.facets.years || prev.years
+          }));
+        }
+      })
+      .catch(err => console.error(err))
+      .finally(() => setLoadingPipeline(false));
+  }, [
+    activeTab,
+    pipelinePage,
+    debouncedSearch,
+    activeFilters.vehicleType,
+    activeFilters.make,
+    activeFilters.model,
+    activeFilters.yearMin,
+    activeFilters.yearMax,
+    activeFilters.fuelType,
+    activeFilters.states,
+    activeFilters.maxPrice,
+    activeFilters.showLive,
+    activeFilters.showBuyNow,
+    activeFilters.showTimed,
+    activeFilters.showSimulcast,
+    user,
+    userLoading
+  ]);
+
   if (!userLoading && user && user.can_access_auctions !== true) {
     return null;
   }
@@ -287,6 +381,55 @@ export default function App() {
     };
   });
 
+  // Map EDGE Pipeline inventory to card format
+  const mappedPipeline = pipelineLots.map(v => {
+    let rawChannels = v.sale_channels || [];
+    if (typeof rawChannels === 'string') {
+      try { rawChannels = JSON.parse(rawChannels); } catch { rawChannels = [rawChannels]; }
+    }
+    if (!Array.isArray(rawChannels)) rawChannels = rawChannels ? [rawChannels] : [];
+
+    const isSimulcast = rawChannels.some(c => String(c).toLowerCase().includes('simulcast'));
+    const isTimed = !isSimulcast || rawChannels.some(c => String(c).toLowerCase().includes('timed') || String(c).toLowerCase().includes('buy now'));
+    const hasBuyNow = v.buy_now_price != null && parseFloat(v.buy_now_price) > 0;
+    const modalities = [];
+    if (hasBuyNow) modalities.push('Buy Now');
+    modalities.push('Live Auction');
+
+    return {
+      vehicleId: `PIPELINE-${v.vehicle_id}`,
+      vin: v.vin || 'N/A',
+      lotNumber: v.lot_number || v.stock_number || String(v.vehicle_id),
+      auctionSource: 'Pipeline',
+      state: (v.state || '').trim().toUpperCase(),
+      location: v.city && v.state ? `${v.city}, ${v.state}` : (v.state || v.city || 'EDGE Pipeline US'),
+      primaryImageUrl: v.primary_image_url || 'https://via.placeholder.com/300?text=No+Image',
+      year: v.year,
+      makeName: v.make_name,
+      modelName: v.model_name,
+      seriesName: v.series_name || '',
+      bodyStyle: v.body_style_name || 'Other',
+      vehicleType: normalizeVehicleType(v.body_style_name),
+      fuelType: normalizeFuelType(v.fuel_type, v.description),
+      mileage: v.mileage ? parseFloat(v.mileage) : 0,
+      auctionVendor: v.auction_vendor || 'EDGE Pipeline',
+      auctionEndDate: v.auction_end_date ? new Date(v.auction_end_date) : null,
+      currentHighBid: parseFloat(v.current_high_bid || v.starting_bid || 0),
+      buyNowPrice: hasBuyNow ? parseFloat(v.buy_now_price) : null,
+      additionalImageUrls: [],
+      exteriorColor: v.exterior_color || 'N/A',
+      condition: v.vehicle_grade ? `Grade ${v.vehicle_grade}` : (v.title_status || 'Clean'),
+      vehicleGrade: v.vehicle_grade,
+      saleChannels: rawChannels,
+      isSimulcast,
+      isTimed,
+      runNumber: v.run_number,
+      modalities,
+      vehicleDetailUrl: v.edge_slug ? `https://www.edgepipeline.com/vehicles/${v.edge_slug}` : null,
+      isRealPipeline: true
+    };
+  });
+
   // Smart Search Parser
   const parseSmartSearch = (term) => {
     if (!term) return null;
@@ -340,15 +483,17 @@ export default function App() {
     return filters;
   };
 
-  // Interleave ADESA and Salvato in "All Auctions" so Salvato lots appear immediately alongside ADESA
+  // Interleave ADESA, Salvato, and Pipeline in "All Auctions"
   const combinedInventory = (() => {
     if (activeTab === 'ADESA') return mappedAdesa;
     if (activeTab === 'Salvato') return salvatoLots;
+    if (activeTab === 'Pipeline') return mappedPipeline;
     const mixed = [];
-    const maxLen = Math.max(mappedAdesa.length, salvatoLots.length);
+    const maxLen = Math.max(mappedAdesa.length, salvatoLots.length, mappedPipeline.length);
     for (let i = 0; i < maxLen; i++) {
       if (i < mappedAdesa.length) mixed.push(mappedAdesa[i]);
       if (i < salvatoLots.length) mixed.push(salvatoLots[i]);
+      if (i < mappedPipeline.length) mixed.push(mappedPipeline[i]);
     }
     return mixed;
   })();
@@ -357,7 +502,8 @@ export default function App() {
     let matchTab = true;
     if (activeTab === 'ADESA' && !v.isRealAdesa) matchTab = false;
     else if (activeTab === 'Salvato' && !v.isRealSalvato) matchTab = false;
-    else if (activeTab !== 'All Auctions' && activeTab !== 'ADESA' && activeTab !== 'Salvato' && !v.auctionVendor?.toLowerCase().includes(activeTab.toLowerCase())) {
+    else if (activeTab === 'Pipeline' && !v.isRealPipeline) matchTab = false;
+    else if (activeTab !== 'All Auctions' && activeTab !== 'ADESA' && activeTab !== 'Salvato' && activeTab !== 'Pipeline' && !v.auctionVendor?.toLowerCase().includes(activeTab.toLowerCase())) {
         matchTab = false;
     }
     if (!matchTab) return false;
@@ -705,12 +851,14 @@ export default function App() {
 
                   const makeSet = new Set([
                     ...(adesaFacets.makes || []),
+                    ...(pipelineFacets.makes || []),
                     ...salvatoLots.map(v => String(v.makeName || '').trim()).filter(Boolean)
                   ]);
                   const makeOptions = Array.from(makeSet).sort((a, b) => a.localeCompare(b));
 
                   const modelSet = new Set([
                     ...(activeFilters.make ? (adesaFacets.models || []) : []),
+                    ...(activeFilters.make ? (pipelineFacets.models || []) : []),
                     ...(activeFilters.make
                       ? salvatoLots
                           .filter(v => String(v.makeName || '').trim().toUpperCase() === activeFilters.make.toUpperCase())
@@ -722,6 +870,7 @@ export default function App() {
 
                   const stateSet = new Set([
                     ...(adesaFacets.states || []),
+                    ...(pipelineFacets.states || []),
                     ...salvatoLots.map(v => String(v.state || '').trim().toUpperCase()).filter(s => s.length >= 2 && s.length <= 3)
                   ]);
                   const stateOptions = Array.from(stateSet).sort((a, b) => a.localeCompare(b));
@@ -1119,6 +1268,73 @@ export default function App() {
                       setSalvatoPage(p => Math.min(salvatoTotalPages, p + 1));
                     }}
                     disabled={salvatoPage === salvatoTotalPages || loadingSalvato}
+                    className="px-4 py-2 bg-motorx-red hover:bg-motorx-red-dark text-white rounded-lg text-sm font-bold shadow-sm disabled:opacity-50 disabled:cursor-not-allowed transition-all"
+                  >
+                    Next 50
+                  </button>
+                </div>
+              </div>
+            )}
+          </motion.section>
+        ) : activeTab === 'Pipeline' ? (
+          <motion.section
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.4 }}
+          >
+            <div className="flex justify-between items-end mb-6">
+              <div>
+                <h3 className="text-2xl font-black text-slate-900 flex items-center gap-2">
+                  EDGE Pipeline Auctions
+                  <span className="text-xs bg-slate-200 text-slate-600 px-2.5 py-1 rounded-full font-bold">
+                    {pipelineTotalItems || filteredInventory.length} vehicles
+                  </span>
+                </h3>
+                <p className="text-slate-500 text-sm">Synced inventory from EDGE Pipeline. Submit proxy bids for MotorX team execution in Bids Queue.</p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-6 gap-5 pb-4 relative min-h-[300px]">
+              {loadingPipeline && (
+                <div className="absolute inset-0 bg-slate-50/60 backdrop-blur-sm z-10 flex items-center justify-center rounded-xl">
+                  <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-motorx-red"></div>
+                </div>
+              )}
+              {filteredInventory.map((vehicle) => (
+                <VehicleCard key={vehicle.vehicleId} vehicle={vehicle} />
+              ))}
+            </div>
+
+            {!loadingPipeline && filteredInventory.length === 0 && (
+              <div className="text-center py-16 text-slate-500 bg-white border border-slate-200 rounded-xl shadow-sm">
+                <h3 className="font-bold text-lg text-slate-700">No EDGE Pipeline vehicles match your filters</h3>
+                <p className="text-sm mt-1">Try clearing search terms or adjusting filters.</p>
+              </div>
+            )}
+
+            {pipelineTotalPages > 1 && (
+              <div className="flex items-center justify-between border-t border-slate-200 mt-8 pt-6">
+                <p className="text-sm text-slate-500">
+                  Showing page <span className="font-bold text-slate-900">{pipelinePage}</span> of <span className="font-bold text-slate-900">{pipelineTotalPages}</span>
+                  <span className="hidden sm:inline"> ({pipelineTotalItems} total vehicles)</span>
+                </p>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => {
+                      if (mainRef.current) mainRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+                      setPipelinePage(p => Math.max(1, p - 1));
+                    }}
+                    disabled={pipelinePage === 1 || loadingPipeline}
+                    className="px-4 py-2 border border-slate-200 rounded-lg text-sm font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
+                  >
+                    Previous
+                  </button>
+                  <button
+                    onClick={() => {
+                      if (mainRef.current) mainRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+                      setPipelinePage(p => Math.min(pipelineTotalPages, p + 1));
+                    }}
+                    disabled={pipelinePage === pipelineTotalPages || loadingPipeline}
                     className="px-4 py-2 bg-motorx-red hover:bg-motorx-red-dark text-white rounded-lg text-sm font-bold shadow-sm disabled:opacity-50 disabled:cursor-not-allowed transition-all"
                   >
                     Next 50
