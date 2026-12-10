@@ -90,7 +90,7 @@ export async function GET(request) {
 
         let yearMinCondition = yearMin ? auctionsSql`AND v.year >= ${yearMin}` : auctionsSql``;
         let yearMaxCondition = yearMax ? auctionsSql`AND v.year <= ${yearMax}` : auctionsSql``;
-        let priceCondition = maxPrice ? auctionsSql`AND COALESCE(v.current_high_bid, v.starting_bid, v.buy_now_price, 0) <= ${maxPrice}` : auctionsSql``;
+        let priceCondition = maxPrice ? auctionsSql`AND COALESCE(NULLIF(v.current_high_bid, 0), NULLIF(v.starting_bid, 0), v.buy_now_price, 0) <= ${maxPrice}` : auctionsSql``;
         let buyNowCondition = buyNowOnly ? auctionsSql`AND v.buy_now_price IS NOT NULL AND v.buy_now_price > 0` : auctionsSql``;
 
         let channelCondition = auctionsSql``;
