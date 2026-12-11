@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { calculateBuyFee } from '@/utils/buyFeeCalculator';
+import { getClientDeviceContext } from '@/utils/clientDeviceContext';
 import BuyFeeScheduleModal from './BuyFeeScheduleModal';
 
 export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, similarVehicles, onSelectVehicle }) {
@@ -351,6 +352,7 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
     setCollisionWarning(null);
 
     try {
+      const clientDevice = await getClientDeviceContext().catch(() => null);
       const payload = {
         vin: vehicle.vin,
         year: vehicle.year,
@@ -367,6 +369,7 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
         total_landed: currentTotalLanded,
         destination_id: selectedDestination?.id || null,
         destination_port: selectedDestination ? `${selectedDestination.country_name} - ${selectedDestination.port_name}` : null,
+        client_device: clientDevice,
         raw_vehicle_details: {
           odometer: vehicle.odometerReading,
           damage: vehicle.damageType || vehicle.primaryDamage,
@@ -499,6 +502,7 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
         setIsWishlisted(false);
         toast.info("Removed from Watchlist");
       } else {
+        const clientDevice = await getClientDeviceContext().catch(() => null);
         await fetch('/api/auctions/wishlist', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -506,6 +510,7 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
             vin: vehicle.vin,
             auction_source: resolvedAuctionSource,
             lot_number: vehicle.lotNumber || vehicle.lotId || vehicle.vehicleId,
+            client_device: clientDevice,
             raw_details: {
               year: vehicle.year,
               make: vehicle.makeName || vehicle.make,

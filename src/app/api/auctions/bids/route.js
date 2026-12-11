@@ -67,7 +67,8 @@ export async function POST(request) {
             destination_id = null,
             destination_port = null,
             notes = null,
-            raw_vehicle_details = {}
+            raw_vehicle_details = {},
+            client_device = null
         } = body;
 
         if (!vin) {
@@ -91,7 +92,7 @@ export async function POST(request) {
         const reqInfo = getRequestInfo(request);
         const clientIp = reqInfo.ipAddress || reqInfo.ip || '127.0.0.1';
         const userAgentHeader = request.headers.get("user-agent") || reqInfo.userAgent || "";
-        const deviceInfo = parseUserAgent(userAgentHeader);
+        const deviceInfo = parseUserAgent(userAgentHeader, request.headers, client_device);
 
         const sanitizedDestinationId = (destination_id && !isNaN(parseInt(destination_id))) ? parseInt(destination_id) : null;
 
@@ -496,7 +497,8 @@ export async function POST(request) {
                 ...(syncedPurchaseId ? { auction_purchase_id: syncedPurchaseId } : {}),
                 auction_location,
                 total_landed: numTotalLanded,
-                destination_port
+                destination_port,
+                client_device: client_device || null
             }
         }).catch(() => {});
 
@@ -633,16 +635,21 @@ export async function DELETE(request) {
             WHERE id = ${bid.id}
         `;
 
+        const reqInfo = getRequestInfo(request);
+        const clientIp = reqInfo.ipAddress || reqInfo.ip || '127.0.0.1';
+        const userAgentHeader = request.headers.get("user-agent") || reqInfo.userAgent || "";
+        const deviceInfo = parseUserAgent(userAgentHeader, request.headers);
+
         try {
             await auctionsSql`
                 INSERT INTO auction_bid_events (
                     proxy_bid_id, vin, lot_number, auction_source, action,
                     previous_max_bid, new_max_bid, client_id, client_name, client_email,
-                    request_status
+                    ip_address, user_agent, device_info, request_status
                 ) VALUES (
                     ${bid.id}, ${bid.vin}, ${bid.lot_number || null}, ${bid.auction_source || 'Salvato'}, 'CANCEL_SCHEDULED_BID',
                     ${bid.max_proxy_bid}, ${bid.max_proxy_bid}, ${clientId}, ${clientUser.name || null}, ${clientUser.email || null},
-                    'CANCELLED'
+                    ${clientIp}, ${userAgentHeader || null}, ${JSON.stringify(deviceInfo)}, 'CANCELLED'
                 )
             `;
         } catch (auditErr) {
@@ -665,17 +672,22 @@ export async function DELETE(request) {
         }
 
         logCustomerActivity({
+            request,
             activity_type: 'BID_CANCELLED',
             client_id: clientUser.id,
             placed_by_name: clientUser.name || clientUser.email,
             placed_by_email: clientUser.email,
-            placed_by_role: resolved.isImpersonating ? 'ADMIN_IMPERSONATING' : 'CLIENT',
+            account_source: (bid.auction_source || 'SALVATO').toUpperCase(),
+            account_identifier: clientUser.email || clientUser.id,
+            target_type: 'BID',
             vin: bid.vin,
             lot_number: bid.lot_number ? String(bid.lot_number) : null,
-            account_source: (bid.auction_source || 'SALVATO').toUpperCase(),
             bid_amount: Number(bid.max_proxy_bid || 0),
-            status: 'CANCELLED',
-            raw_details: { proxy_bid_id: bid.id, reason: 'Cancelled by client before live auction start' }
+            metadata: {
+                proxy_bid_id: bid.id,
+                reason: 'Cancelled by client before live auction start',
+                placed_by_role: resolved.isImpersonating ? 'ADMIN_IMPERSONATING' : 'CLIENT'
+            }
         }).catch(() => {});
 
         return Response.json({

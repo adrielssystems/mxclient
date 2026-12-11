@@ -54,7 +54,7 @@ export async function POST(request) {
 
         const clientId = resolved.clientId;
         const body = await request.json();
-        const { vin, auction_source = 'ADESA', lot_number = null, raw_details = {} } = body;
+        const { vin, auction_source = 'ADESA', lot_number = null, raw_details = {}, client_device = null } = body;
 
         if (!vin) {
             return Response.json({ error: "VIN is required" }, { status: 400 });
@@ -84,6 +84,9 @@ export async function POST(request) {
                     vin: String(vin).trim().toUpperCase(),
                     lot_number: lot_number ? String(lot_number).trim() : null,
                     thumbnail_url: raw_details?.primaryImageUrl || null,
+                    metadata: {
+                        client_device: client_device || null
+                    }
                 });
             })
             .catch(() => {});
@@ -114,6 +117,24 @@ export async function DELETE(request) {
             DELETE FROM auction_wishlist
             WHERE client_id = ${clientId} AND vin = ${vin}
         `;
+
+        sql`SELECT id, name, email FROM auth_users WHERE id = ${clientId} LIMIT 1`
+            .then((userRows) => {
+                const user = userRows[0] || {};
+                return logCustomerActivity({
+                    request,
+                    activity_type: 'WATCHLIST_REMOVED',
+                    client_id: clientId,
+                    placed_by_name: user.name || 'Client',
+                    placed_by_email: user.email || null,
+                    account_source: 'LIVE_AUCTIONS',
+                    account_identifier: user.email || clientId,
+                    target_type: 'VEHICLE',
+                    target_title: String(vin).trim().toUpperCase(),
+                    vin: String(vin).trim().toUpperCase(),
+                });
+            })
+            .catch(() => {});
 
         return Response.json({ success: true, message: "Removed from Wish List" });
     } catch (err) {

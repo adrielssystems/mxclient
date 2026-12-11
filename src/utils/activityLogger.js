@@ -1,6 +1,7 @@
 import sql from "@/app/api/utils/sql";
 import { getRequestInfo } from "@/utils/auditLogger";
 import { resolveIpLocation, detectAppPlatform, normalizeIpAddress } from "@/utils/ipGeo";
+import { parseUserAgent } from "@/utils/deviceDetector";
 
 let activityTableReady = false;
 
@@ -67,10 +68,16 @@ export async function logCustomerActivity({
 
         const geo = resolveIpLocation(ipAddress, request?.headers || null);
         const platformInfo = detectAppPlatform(userAgent, request?.headers || null);
+        const parsedDevice = parseUserAgent(userAgent, request?.headers || null, metadata?.client_device || null);
 
         const enrichedMetadata = {
             ...(metadata || {}),
-            ...(platformInfo.browser ? { browser: platformInfo.browser } : {}),
+            device_type: parsedDevice.deviceType,
+            device_os: parsedDevice.os,
+            ...(parsedDevice.model ? { device_model: parsedDevice.model } : {}),
+            ...(parsedDevice.screenResolution ? { screen: parsedDevice.screenResolution } : {}),
+            ...(parsedDevice.timezone ? { timezone: parsedDevice.timezone } : {}),
+            ...(platformInfo.browser || parsedDevice.browser ? { browser: platformInfo.browser || parsedDevice.browser } : {}),
             ...(platformInfo.isNativeApp ? { is_native_app: true } : {}),
             ...(geo.city ? { geo_city: geo.city } : {}),
             ...(geo.region ? { geo_region: geo.region } : {}),
