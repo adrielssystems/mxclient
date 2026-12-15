@@ -18,7 +18,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Maximize2,
-  ZoomIn
+  ZoomIn,
+  Download,
+  Loader2
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { calculateBuyFee } from '@/utils/buyFeeCalculator';
@@ -50,6 +52,7 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
   const [liveEndDate, setLiveEndDate] = useState(vehicle.auctionEndDate || null);
   const [liveSalvatoStatus, setLiveSalvatoStatus] = useState(vehicle.auctionStatus || null);
   const [pipelineExtraImages, setPipelineExtraImages] = useState([]);
+  const [isDownloadingPhotos, setIsDownloadingPhotos] = useState(false);
 
   const isSalvatoVehicle =
     vehicle.isRealSalvato === true ||
@@ -531,6 +534,55 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
     }
   };
 
+  // Download all vehicle photos as a single ZIP
+  const handleDownloadAllPhotos = async () => {
+    const downloadable = allImages.filter((u) => /^https?:\/\//i.test(u) && !u.includes('via.placeholder.com'));
+    if (downloadable.length === 0) {
+      toast.error('No photos available to download');
+      return;
+    }
+    if (isDownloadingPhotos) return;
+
+    setIsDownloadingPhotos(true);
+    const vehicleMake = vehicle.makeName || vehicle.make || 'Vehicle';
+    const vehicleModel = vehicle.modelName || vehicle.model || '';
+    const fileBase = `${vehicle.year || ''}_${vehicleMake}_${vehicleModel}_${vehicle.vin || 'photos'}`
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+
+    try {
+      const res = await fetch('/api/client/inventory/download-images', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          images: downloadable,
+          filename: fileBase,
+        }),
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'Failed to download photos');
+      }
+
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${fileBase}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+      toast.success(`Downloaded ${downloadable.length} photo${downloadable.length === 1 ? '' : 's'}!`);
+    } catch (err) {
+      console.error('Download all photos error:', err);
+      toast.error(err.message || 'Could not download vehicle photos');
+    } finally {
+      setIsDownloadingPhotos(false);
+    }
+  };
+
   // Toggle Watchlist
   const handleToggleWishlist = async () => {
     try {
@@ -616,23 +668,45 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
               </button>
             )}
 
-            {/* Watchlist Button (Star Icon - Auction Industry Standard) */}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                handleToggleWishlist();
-              }}
-              className={`absolute top-4 left-4 z-20 px-3 py-1.5 rounded-lg backdrop-blur-md transition-all shadow-lg flex items-center gap-1.5 text-xs font-bold ${
-                isWishlisted 
-                  ? 'bg-amber-400 text-slate-950 border border-amber-300' 
-                  : 'bg-black/60 text-white hover:bg-black/80 border border-white/20'
-              }`}
-              title={isWishlisted ? "Remove from Watchlist" : "Add to Watchlist"}
-            >
-              <Star className={`w-4 h-4 ${isWishlisted ? 'fill-current text-slate-950' : 'text-amber-400'}`} />
-              <span>{isWishlisted ? 'In Watchlist' : 'Watchlist'}</span>
-            </button>
+            {/* Watchlist & Download Photos Buttons */}
+            <div className="absolute top-4 left-4 z-20 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleToggleWishlist();
+                }}
+                className={`px-3 py-1.5 rounded-lg backdrop-blur-md transition-all shadow-lg flex items-center gap-1.5 text-xs font-bold ${
+                  isWishlisted 
+                    ? 'bg-amber-400 text-slate-950 border border-amber-300' 
+                    : 'bg-black/60 text-white hover:bg-black/80 border border-white/20'
+                }`}
+                title={isWishlisted ? "Remove from Watchlist" : "Add to Watchlist"}
+              >
+                <Star className={`w-4 h-4 ${isWishlisted ? 'fill-current text-slate-950' : 'text-amber-400'}`} />
+                <span>{isWishlisted ? 'In Watchlist' : 'Watchlist'}</span>
+              </button>
+
+              {allImages.some((u) => /^https?:\/\//i.test(u) && !u.includes('via.placeholder.com')) && (
+                <button
+                  type="button"
+                  disabled={isDownloadingPhotos}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleDownloadAllPhotos();
+                  }}
+                  className="px-3 py-1.5 rounded-lg backdrop-blur-md transition-all shadow-lg flex items-center gap-1.5 text-xs font-bold bg-black/60 text-white hover:bg-black/80 border border-white/20 disabled:opacity-60 cursor-pointer"
+                  title="Download all photos as ZIP"
+                >
+                  {isDownloadingPhotos ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5 text-emerald-400" />
+                  )}
+                  <span>{isDownloadingPhotos ? 'Zipping...' : `Download (${allImages.length})`}</span>
+                </button>
+              )}
+            </div>
 
             {/* Navigation arrows */}
             {allImages.length > 1 && (
