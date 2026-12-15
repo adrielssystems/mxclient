@@ -159,8 +159,9 @@ function normalizeSalvatoLot(lot) {
     ? damageParts.join(" • ") 
     : (lot.title?.name || "Salvage Title");
 
-  // Salvato Opening Bid Rule: currentPrice = 0 means no bids yet (min opening bid $100) — never fall back to ACV
-  const currentBid = parseFloat(lot.currentPrice ?? 0) || 0;
+  // Salvato API reports currentPrice in cents (e.g. 15000 = $150.00). Normalize to dollars.
+  const rawCurrentCents = parseFloat(lot.currentPrice ?? 0) || 0;
+  const currentBid = rawCurrentCents > 0 ? Number((rawCurrentCents / 100).toFixed(2)) : 0;
 
   return {
     vehicleId: `SALVATO-${lot.id}`,

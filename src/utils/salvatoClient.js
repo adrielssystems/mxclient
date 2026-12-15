@@ -128,6 +128,16 @@ async function salvatoFetch(path, options = {}, retried = false) {
   return { ok: res.ok, status: res.status, data: payload };
 }
 
+const centsToDollars = (val) => {
+  const n = Number(val);
+  return Number.isFinite(n) && n > 0 ? Number((n / 100).toFixed(2)) : 0;
+};
+
+const dollarsToCents = (val) => {
+  const n = Number(val);
+  return Number.isFinite(n) && n > 0 ? Math.round(n * 100) : 0;
+};
+
 export async function getSalvatoLot(lotId) {
   if (!lotId) {
     return { ok: false, status: 400, error: "Missing Salvato lotId", code: "MISSING_LOT_ID" };
@@ -144,7 +154,16 @@ export async function getSalvatoLot(lotId) {
       raw: res.data,
     };
   }
-  return { ok: true, status: res.status, data: res.data?.data ?? res.data };
+  const rawLot = res.data?.data ?? res.data;
+  const normalizedLot = rawLot && typeof rawLot === "object"
+    ? {
+        ...rawLot,
+        currentPrice: centsToDollars(rawLot.currentPrice),
+        ...(rawLot.startingBid != null ? { startingBid: centsToDollars(rawLot.startingBid) } : {}),
+        ...(rawLot.buyNowPrice != null ? { buyNowPrice: centsToDollars(rawLot.buyNowPrice) } : {}),
+      }
+    : rawLot;
+  return { ok: true, status: res.status, data: normalizedLot };
 }
 
 export async function getSalvatoBidState(lotId) {
@@ -169,8 +188,8 @@ export async function getSalvatoBidState(lotId) {
     status: res.status,
     data: {
       id: state?.id ?? lotId,
-      currentPrice: Number(state?.currentPrice ?? 0),
-      maxBid: state?.maxBid != null ? Number(state.maxBid) : null,
+      currentPrice: centsToDollars(state?.currentPrice),
+      maxBid: state?.maxBid != null ? centsToDollars(state.maxBid) : null,
       currentBidderUserId: state?.currentBidderUserId ?? null,
       isWinning: Boolean(state?.currentBidderUserId),
       createdAt: state?.createdAt || null,
@@ -241,13 +260,13 @@ export async function placeSalvatoBid(lotId, { maxBid, openingAmount = null } = 
     };
   }
 
-  // 2. Build Salvato bid payload following Opening Bid Rules (PDF p.4)
-  const bidBody = { maxBid: numericMaxBid };
+  // 2. Build Salvato bid payload in integer cents (e.g. $500 -> 50000)
+  const bidBody = { maxBid: dollarsToCents(numericMaxBid) };
   if (currentPrice <= 0) {
     const openAmt = openingAmount
       ? Math.max(100, Math.min(Math.round(Number(openingAmount)), numericMaxBid))
       : Math.min(100, numericMaxBid);
-    bidBody.amount = openAmt;
+    bidBody.amount = dollarsToCents(openAmt);
   }
 
   // 3. Submit live bid to Salvato
