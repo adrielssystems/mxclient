@@ -257,6 +257,7 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
       ? 'Salvato'
       : (vehicle.auctionSource || vehicle.auctionVendor || 'ADESA');
   const auctionProvider = resolvedAuctionSource.toUpperCase();
+  const isPipelineVehicle = auctionProvider === 'PIPELINE' || Boolean(vehicle?.isRealPipeline);
 
   // Fetch dynamic Auction Fee Tiers and Client Op. Rules (MotorX Fees)
   useEffect(() => {
@@ -404,9 +405,15 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
             setLiveEndDate(new Date(data.salvatoLive.lotEndDate));
           }
         }
-        toast.success(existingBid ? 'Proxy Bid Increased!' : 'Maximum Proxy Bid Placed!', {
-          description: data.message || `Authorized limit: ${formatCurrency(parsedBid)}`
-        });
+        if (isPipelineVehicle) {
+          toast.success(existingBid ? 'Pipeline Bid Increased & Queued!' : 'Pipeline Bid Sent to Motor X Team!', {
+            description: `Authorized limit: ${formatCurrency(parsedBid)}. A Motor X operator will place this bid manually in EDGE Pipeline.`
+          });
+        } else {
+          toast.success(existingBid ? 'Proxy Bid Increased!' : 'Maximum Proxy Bid Placed!', {
+            description: data.message || `Authorized limit: ${formatCurrency(parsedBid)}`
+          });
+        }
         setExistingBid(data.bid);
         setCollisionWarning(null);
       } else if (res.status === 409 && data.code === 'MX_OUTBID_COLLISION') {
@@ -815,6 +822,19 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
                       </button>
                     </div>
                   </motion.div>
+                )}
+
+                {/* EDGE Pipeline Manual Execution Notice */}
+                {isPipelineVehicle && (
+                  <div className="p-3.5 bg-indigo-50 border border-indigo-200 rounded-xl flex items-start gap-2.5">
+                    <AlertTriangle className="w-4 h-4 text-indigo-600 flex-shrink-0 mt-0.5" />
+                    <div className="text-xs text-indigo-900 leading-relaxed">
+                      <span className="font-bold uppercase tracking-wide block text-[11px]">
+                        Manual Operator Execution (EDGE Pipeline)
+                      </span>
+                      Pipeline auctions are not live-automated. Your bid will be queued for a Motor X operator to place manually in EDGE Pipeline on your behalf.
+                    </div>
+                  </div>
                 )}
 
                 {/* Maximum Proxy Bid Form (Section 2) */}
