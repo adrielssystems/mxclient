@@ -49,6 +49,7 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
   const [liveCurrentBid, setLiveCurrentBid] = useState(Number(vehicle.currentHighBid) || 0);
   const [liveEndDate, setLiveEndDate] = useState(vehicle.auctionEndDate || null);
   const [liveSalvatoStatus, setLiveSalvatoStatus] = useState(vehicle.auctionStatus || null);
+  const [pipelineExtraImages, setPipelineExtraImages] = useState([]);
 
   const isSalvatoVehicle =
     vehicle.isRealSalvato === true ||
@@ -92,10 +93,39 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
   }, [isSalvatoVehicle, vehicle?.lotId, vehicle?.lotNumber, vehicle?.vehicleId]);
 
   // All Images array declared upfront so useEffect hooks can safely reference it
-  const allImages = [
+  const allImages = Array.from(new Set([
     vehicle.primaryImageUrl,
-    ...(vehicle.additionalImageUrls || [])
-  ].filter(Boolean);
+    ...(vehicle.additionalImageUrls || []),
+    ...pipelineExtraImages
+  ].filter(Boolean)));
+
+  // On-demand gallery fetch for EDGE Pipeline vehicles when modal opens
+  useEffect(() => {
+    setPipelineExtraImages([]);
+    if (!isPipelineVehicle) return;
+    if (Array.isArray(vehicle.additionalImageUrls) && vehicle.additionalImageUrls.length > 0) return;
+
+    const rawVehicleId = String(vehicle.vehicleId || '').replace(/^PIPELINE-/i, '').trim();
+    if (!rawVehicleId && !vehicle.edgeSlug) return;
+
+    let cancelled = false;
+    const params = new URLSearchParams();
+    if (rawVehicleId) params.set('vehicleId', rawVehicleId);
+    if (vehicle.edgeSlug) params.set('edgeSlug', vehicle.edgeSlug);
+
+    fetch(`/api/client/inventory/pipeline/images?${params.toString()}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && Array.isArray(data?.images) && data.images.length > 0) {
+          setPipelineExtraImages(data.images);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isPipelineVehicle, vehicle?.vehicleId, vehicle?.edgeSlug]);
 
   // Track LOT_VIEWED activity for Admin Customer Activity Monitor
   useEffect(() => {
