@@ -104,6 +104,7 @@ export async function GET(request) {
 
         const whereClause = auctionsSql`
             WHERE (v.status = 'active' OR v.status IS NULL)
+              AND (v.auction_end_date IS NULL OR v.auction_end_date > CURRENT_TIMESTAMP)
               ${searchCondition}
               ${makeCondition}
               ${modelCondition}
@@ -134,6 +135,7 @@ export async function GET(request) {
                 SELECT TRIM(make_name) as make_name, COUNT(*) as count
                 FROM pipeline_inventory
                 WHERE (status = 'active' OR status IS NULL)
+                  AND (auction_end_date IS NULL OR auction_end_date > CURRENT_TIMESTAMP)
                   AND make_name IS NOT NULL AND TRIM(make_name) <> ''
                 GROUP BY TRIM(make_name)
                 ORDER BY make_name ASC
