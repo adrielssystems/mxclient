@@ -59,6 +59,13 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
     String(vehicle.vehicleId || '').toUpperCase().startsWith('SALVATO') ||
     String(vehicle.auctionSource || vehicle.auctionVendor || '').toUpperCase().includes('SALVATO');
 
+  const resolvedAuctionSource =
+    vehicle.isRealSalvato || String(vehicle.vehicleId || '').toUpperCase().startsWith('SALVATO')
+      ? 'Salvato'
+      : (vehicle.auctionSource || vehicle.auctionVendor || 'ADESA');
+  const auctionProvider = resolvedAuctionSource.toUpperCase();
+  const isPipelineVehicle = auctionProvider === 'PIPELINE' || Boolean(vehicle?.isRealPipeline);
+
   // Sync live state when switching vehicle
   useEffect(() => {
     setLiveCurrentBid(Number(vehicle.currentHighBid) || 0);
@@ -284,13 +291,6 @@ export default function VehicleDetailsModal({ vehicle, onClose, formatCurrency, 
         .catch(err => console.error("Error fetching wishlist:", err));
     }
   }, [vehicle.vin]);
-
-  const resolvedAuctionSource =
-    vehicle.isRealSalvato || String(vehicle.vehicleId || '').toUpperCase().startsWith('SALVATO')
-      ? 'Salvato'
-      : (vehicle.auctionSource || vehicle.auctionVendor || 'ADESA');
-  const auctionProvider = resolvedAuctionSource.toUpperCase();
-  const isPipelineVehicle = auctionProvider === 'PIPELINE' || Boolean(vehicle?.isRealPipeline);
 
   // Fetch dynamic Auction Fee Tiers and Client Op. Rules (MotorX Fees)
   useEffect(() => {
