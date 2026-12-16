@@ -9,6 +9,7 @@ import {
     extractSalvatoLotId,
     placeSalvatoBid,
 } from "@/utils/salvatoClient";
+import { isAdesaSource, placeAdesaBid } from "@/utils/adesaClient";
 
 export const dynamic = "force-dynamic";
 
@@ -171,9 +172,11 @@ export async function POST(request) {
                 };
             }
 
-            // 4. LIVE SALVATO API BIDDING (when auction_source is Salvato)
+            // 4. LIVE AUCTION API BIDDING (Salvato & ADESA Partner API)
             const isSalvato = isSalvatoSource(auction_source, lot_number, raw_vehicle_details);
+            const isAdesa = !isSalvato && isAdesaSource(auction_source, raw_vehicle_details);
             let salvatoLiveResult = null;
+            let adesaLiveResult = null;
             let isSalvatoScheduled = false;
             let resolvedBidStatus = 'WINNING';
 
@@ -256,6 +259,38 @@ export async function POST(request) {
                 if (!isSalvatoScheduled && salvatoLiveResult.state && salvatoLiveResult.state.isWinning === false) {
                     resolvedBidStatus = 'OUTBID';
                 }
+            } else if (isAdesa) {
+                adesaLiveResult = await placeAdesaBid({
+                    vin,
+                    maxBidDollars: proposedMaxBid,
+                    rawDetails: raw_vehicle_details,
+                });
+
+                if (!adesaLiveResult.ok) {
+                    const adesaErrMsg = adesaLiveResult.error || "ADESA rejected the live bid.";
+                    try {
+                        await tx`
+                            INSERT INTO auction_bid_events (
+                                vin, lot_number, auction_source, action,
+                                previous_max_bid, new_max_bid, client_id, client_name, client_email,
+                                ip_address, user_agent, device_info, request_status, error_reason
+                            ) VALUES (
+                                ${vin}, ${lot_number ? String(lot_number) : null}, 'ADESA', ${ownPreviousBid ? 'INCREASE_BID' : 'PROXY_BID'},
+                                ${ownPreviousBid?.max_proxy_bid || null}, ${proposedMaxBid}, ${clientId}, ${clientUser.name || null}, ${clientUser.email || null},
+                                ${clientIp}, ${userAgentHeader || null}, ${JSON.stringify(deviceInfo)}, 'ADESA_REJECTED', ${adesaErrMsg}
+                            )
+                        `;
+                    } catch (auditErr) {
+                        console.warn("[Auction Audit Event Warning]:", auditErr.message);
+                    }
+
+                    return {
+                        error: adesaErrMsg,
+                        code: adesaLiveResult.code || 'ADESA_BID_REJECTED',
+                        adesaStatus: adesaLiveResult.status || 400,
+                        status: adesaLiveResult.status >= 400 && adesaLiveResult.status < 500 ? adesaLiveResult.status : 400,
+                    };
+                }
             }
 
             // 5. Client's bid is higher than all other Motor X clients!
@@ -287,6 +322,15 @@ export async function POST(request) {
                         currentPrice: salvatoLiveResult.state?.currentPrice ?? null,
                         maxBid: salvatoLiveResult.state?.maxBid ?? proposedMaxBid,
                         isWinning: salvatoLiveResult.state?.isWinning ?? (isSalvatoScheduled ? null : true),
+                        syncedAt: new Date().toISOString(),
+                    }
+                } : {}),
+                ...(adesaLiveResult ? {
+                    adesa_live: {
+                        channel: adesaLiveResult.channel,
+                        listingId: adesaLiveResult.listingId,
+                        sentPayload: adesaLiveResult.sentPayload,
+                        response: adesaLiveResult.response || null,
                         syncedAt: new Date().toISOString(),
                     }
                 } : {})
@@ -334,7 +378,7 @@ export async function POST(request) {
                     ) VALUES (
                         ${activeBid.id}, ${vin}, ${lot_number ? String(lot_number) : null}, ${auction_source || 'ADESA'}, ${actionType},
                         ${prevAmount || null}, ${proposedMaxBid}, ${clientId}, ${clientUser.name || null}, ${clientUser.email || null},
-                        ${clientIp}, ${userAgentHeader || null}, ${JSON.stringify(deviceInfo)}, ${isSalvatoScheduled ? 'SALVATO_SCHEDULED' : (salvatoLiveResult ? 'SALVATO_ACCEPTED' : 'ACCEPTED')}
+                        ${clientIp}, ${userAgentHeader || null}, ${JSON.stringify(deviceInfo)}, ${isSalvatoScheduled ? 'SALVATO_SCHEDULED' : (salvatoLiveResult ? 'SALVATO_ACCEPTED' : (adesaLiveResult ? 'ADESA_ACCEPTED' : 'ACCEPTED'))}
                     )
                 `;
             } catch (auditErr) {
@@ -380,9 +424,17 @@ export async function POST(request) {
         }
 
         // --- SYNC TO PRIMARY DATABASE (auction_purchases) FOR ADMIN AUCTION BOARD ---
+        // Bids Queue is exclusively for manual-execution auctions (e.g. Pipeline).
+        // Automated auctions (ADESA, Salvato) are tracked in auction_proxy_bids & customer_activity_logs.
+        const normalizedSourceForQueue = String(auction_source || '').trim().toUpperCase();
+        const isManualQueueSource =
+            !normalizedSourceForQueue.includes('ADESA') &&
+            !normalizedSourceForQueue.includes('SALVATO');
+
         let syncedPurchaseId = null;
-        try {
-            await sql`ALTER TABLE auction_purchases ADD COLUMN IF NOT EXISTS motorx_fee NUMERIC(12, 2) DEFAULT 0.00`;
+        if (isManualQueueSource) {
+            try {
+                await sql`ALTER TABLE auction_purchases ADD COLUMN IF NOT EXISTS motorx_fee NUMERIC(12, 2) DEFAULT 0.00`;
 
             const cleanVin = vin.trim().toUpperCase();
             const existingPurchases = await sql`
@@ -474,6 +526,7 @@ export async function POST(request) {
             `;
         } catch (syncErr) {
             console.error("[Auction Purchases Sync Error]:", syncErr);
+        }
         }
 
         // Log Customer Activity for Admin Auction Monitor
