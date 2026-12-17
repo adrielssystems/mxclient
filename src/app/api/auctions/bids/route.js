@@ -435,8 +435,23 @@ export async function POST(request) {
         if (isManualQueueSource) {
             try {
                 await sql`ALTER TABLE auction_purchases ADD COLUMN IF NOT EXISTS motorx_fee NUMERIC(12, 2) DEFAULT 0.00`;
+                await sql`ALTER TABLE auction_purchases ADD COLUMN IF NOT EXISTS offer_code VARCHAR(64)`;
+                await sql`ALTER TABLE auction_purchases ADD COLUMN IF NOT EXISTS processed_by_type VARCHAR(32)`;
+                await sql`ALTER TABLE auction_purchases ADD COLUMN IF NOT EXISTS processed_by_name VARCHAR(120)`;
+                await sql`ALTER TABLE auction_purchases ADD COLUMN IF NOT EXISTS bid_error_message TEXT`;
 
             const cleanVin = vin.trim().toUpperCase();
+            const rawSaleDate =
+                raw_vehicle_details?.saleDate ||
+                raw_vehicle_details?.auctionEndTime ||
+                raw_vehicle_details?.sale_date ||
+                raw_vehicle_details?.auction_date ||
+                raw_vehicle_details?.endDate ||
+                null;
+            const hasAuctionDate = Boolean(rawSaleDate && !Number.isNaN(new Date(rawSaleDate).getTime()));
+            const initialQueueStatus = hasAuctionDate ? 'NEW' : 'PENDING';
+            const generatedOfferCode = `MX-BID-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+
             const existingPurchases = await sql`
                 SELECT id, status 
                 FROM auction_purchases 
@@ -445,15 +460,16 @@ export async function POST(request) {
                 LIMIT 1
             `;
 
-            if (existingPurchases.length > 0 && existingPurchases[0].status === 'PENDING') {
+            if (existingPurchases.length > 0 && ['NEW', 'PENDING'].includes(existingPurchases[0].status)) {
                 syncedPurchaseId = existingPurchases[0].id;
                 await sql`
                     UPDATE auction_purchases SET
+                        offer_code = ${generatedOfferCode},
                         year = COALESCE(year, ${resolvedYear}),
                         make = COALESCE(make, ${resolvedMake}),
                         model = COALESCE(model, ${resolvedModel}),
                         lot_number = ${lot_number ? String(lot_number).trim() : null},
-                        auction_source = ${auction_source || 'ADESA'},
+                        auction_source = ${auction_source || 'Pipeline'},
                         auction_location = ${auction_location || null},
                         bid_amount = ${proposedMaxBid},
                         freight_cost = ${numFreightCost},
@@ -465,6 +481,7 @@ export async function POST(request) {
                         ip_address = ${clientIp},
                         user_agent = ${userAgentHeader},
                         device_info = ${JSON.stringify(deviceInfo)},
+                        status = ${initialQueueStatus},
                         raw_details = ${JSON.stringify(raw_vehicle_details || {})},
                         updated_at = NOW()
                     WHERE id = ${existingPurchases[0].id}
@@ -472,6 +489,7 @@ export async function POST(request) {
             } else {
                 const insertedPurchase = await sql`
                     INSERT INTO auction_purchases (
+                        offer_code,
                         user_id, client_name, client_email,
                         vin, year, make, model, lot_number,
                         auction_source, auction_location,
@@ -481,6 +499,7 @@ export async function POST(request) {
                         status, notes, raw_details,
                         created_at, updated_at
                     ) VALUES (
+                        ${generatedOfferCode},
                         ${clientUser.id},
                         ${clientUser.name || 'Client'},
                         ${clientUser.email || ''},
@@ -489,7 +508,7 @@ export async function POST(request) {
                         ${resolvedMake},
                         ${resolvedModel},
                         ${lot_number ? String(lot_number).trim() : null},
-                        ${auction_source || 'ADESA'},
+                        ${auction_source || 'Pipeline'},
                         ${auction_location || null},
                         ${proposedMaxBid},
                         ${numFreightCost},
@@ -501,7 +520,7 @@ export async function POST(request) {
                         ${clientIp},
                         ${userAgentHeader},
                         ${JSON.stringify(deviceInfo)},
-                        'PENDING',
+                        ${initialQueueStatus},
                         ${notes || null},
                         ${JSON.stringify(raw_vehicle_details || {})},
                         NOW(),
@@ -512,7 +531,7 @@ export async function POST(request) {
                 syncedPurchaseId = insertedPurchase[0]?.id || null;
             }
 
-            // Flag other clients' pending bids on this VIN as outbid
+            // Flag other clients' active queue bids on this VIN as outbid
             await sql`
                 UPDATE auction_purchases 
                 SET notes = CASE 
@@ -522,7 +541,7 @@ export async function POST(request) {
                 END
                 WHERE vin = ${cleanVin} 
                   AND user_id != ${clientUser.id}
-                  AND status = 'PENDING'
+                  AND status IN ('NEW', 'PENDING')
             `;
         } catch (syncErr) {
             console.error("[Auction Purchases Sync Error]:", syncErr);
