@@ -546,6 +546,18 @@ export async function POST(request) {
         } catch (syncErr) {
             console.error("[Auction Purchases Sync Error]:", syncErr);
         }
+
+        if (syncedPurchaseId && process.env.BOT_API_KEY) {
+            const adminBaseUrl = (process.env.ADMIN_API_URL || process.env.APPMX_INTERNAL_URL || 'https://app.motorxcars.com').replace(/\/$/, '');
+            fetch(`${adminBaseUrl}/api/jobs/process-pipeline-bids`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'x-bot-api-key': process.env.BOT_API_KEY
+                },
+                body: JSON.stringify({ purchaseId: syncedPurchaseId, dryRun: true })
+            }).catch(() => {});
+        }
         }
 
         // Log Customer Activity for Admin Auction Monitor
