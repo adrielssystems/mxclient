@@ -63,17 +63,16 @@ async function loginPipeline(forceRefresh = false) {
 
   const body = new URLSearchParams({
     authenticity_token: tokenMatch[1],
-    "user[email]": username,
-    "user[password]": password,
-    "user[remember_me]": "0",
-    commit: "Sign in",
+    username,
+    password,
+    button_action: "Sign In",
   });
 
   const cookieStr1 = Array.from(cookieMap.entries())
     .map(([k, v]) => `${k}=${v}`)
     .join("; ");
 
-  const r2 = await fetch(`${BASE_URL}/users/sign_in`, {
+  const r2 = await fetch(`${BASE_URL}/components/login/attempt`, {
     method: "POST",
     redirect: "manual",
     headers: {
@@ -87,7 +86,7 @@ async function loginPipeline(forceRefresh = false) {
   parseCookiesFromHeaders(r2.headers, cookieMap);
 
   const location = r2.headers.get("location") || "";
-  if (r2.status !== 302 || location.includes("login")) {
+  if (r2.status !== 302 || location.includes("/login")) {
     throw new Error(`EDGE Pipeline login failed (HTTP ${r2.status})`);
   }
 
@@ -168,6 +167,47 @@ async function fetchDetailHtml(targetPath, retried = false) {
   return await res.text();
 }
 
+async function fetchVdpApiPhotos(slug, primaryUrl = null, retried = false) {
+  if (!slug) return [];
+  const cookie = await loginPipeline(retried);
+  const res = await fetch(`${BASE_URL}/components/vehicle/vdp_api_details/${encodeURIComponent(slug)}`, {
+    headers: {
+      "User-Agent": UA,
+      Cookie: cookie,
+      Accept: "application/json",
+      Referer: `${BASE_URL}/components/vehicle/detail/${encodeURIComponent(slug)}`,
+    },
+  });
+
+  if ((res.status === 401 || res.status === 403 || res.url?.includes("/login")) && !retried) {
+    sessionCookieHeader = null;
+    sessionExpiryMs = 0;
+    return fetchVdpApiPhotos(slug, primaryUrl, true);
+  }
+
+  const contentType = res.headers.get("content-type") || "";
+  if (!res.ok || !contentType.includes("application/json")) {
+    return [];
+  }
+
+  const data = await res.json().catch(() => null);
+  const rawPhotos = Array.isArray(data?.vehicle?.vehicle_photos) ? data.vehicle.vehicle_photos : [];
+  const normalizedPrimary = (primaryUrl || "").trim();
+  const seen = new Set();
+  const result = [];
+
+  for (const p of rawPhotos) {
+    if (!p || typeof p !== "string") continue;
+    const url = p.startsWith("//") ? `https:${p}` : p;
+    if (!/^https?:\/\//i.test(url)) continue;
+    if (url === normalizedPrimary || seen.has(url)) continue;
+    seen.add(url);
+    result.push(url);
+  }
+
+  return result;
+}
+
 export async function GET(request) {
   try {
     await ensurePipelineImagesColumn();
@@ -196,12 +236,13 @@ export async function GET(request) {
     }
 
     const slug = edgeSlugParam || row?.edge_slug || "";
-    const targetPath = slug
-      ? `/vehicles/${encodeURIComponent(slug).replace(/%2F/g, "/")}`
-      : `/vehicles/${encodeURIComponent(rawVehicleId)}`;
+    let extracted = await fetchVdpApiPhotos(slug, row?.primary_image_url);
 
-    const html = await fetchDetailHtml(targetPath);
-    const extracted = html ? extractImageUrlsFromHtml(html, row?.primary_image_url) : [];
+    if (extracted.length === 0 && slug) {
+      const targetPath = `/components/vehicle/detail/${encodeURIComponent(slug)}`;
+      const html = await fetchDetailHtml(targetPath);
+      extracted = html ? extractImageUrlsFromHtml(html, row?.primary_image_url) : [];
+    }
 
     if (extracted.length > 0 && rawVehicleId) {
       await auctionsSql`
