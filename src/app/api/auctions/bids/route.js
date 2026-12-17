@@ -442,11 +442,17 @@ export async function POST(request) {
 
             const cleanVin = vin.trim().toUpperCase();
             const rawSaleDate =
+                raw_vehicle_details?.auction_end_date ||
                 raw_vehicle_details?.saleDate ||
+                raw_vehicle_details?.proxyBidEndsAt ||
+                raw_vehicle_details?.buyNowEndAt ||
+                raw_vehicle_details?.makeOfferEndAt ||
                 raw_vehicle_details?.auctionEndTime ||
                 raw_vehicle_details?.sale_date ||
                 raw_vehicle_details?.auction_date ||
                 raw_vehicle_details?.endDate ||
+                raw_vehicle_details?.raw_data?.saleDate ||
+                raw_vehicle_details?.raw_data?.proxyBidEndsAt ||
                 null;
             const hasAuctionDate = Boolean(rawSaleDate && !Number.isNaN(new Date(rawSaleDate).getTime()));
             const initialQueueStatus = hasAuctionDate ? 'NEW' : 'PENDING';
