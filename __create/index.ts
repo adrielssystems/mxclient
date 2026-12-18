@@ -100,11 +100,14 @@ app.use(contextStorage());
 
 app.onError((err, c) => {
   if (c.req.method !== 'GET') {
+    const isProd = process.env.NODE_ENV === 'production';
     return c.json(
-      {
-        error: 'An error occurred in your app',
-        details: serializeError(err),
-      },
+      isProd
+        ? { error: 'An error occurred in your app' }
+        : {
+            error: 'An error occurred in your app',
+            details: serializeError(err),
+          },
       500
     );
   }
@@ -222,54 +225,6 @@ if (process.env.AUTH_SECRET) {
             return user;
           },
         }),
-        Credentials({
-          id: 'credentials-signup',
-          name: 'Credentials Sign up',
-          credentials: {
-            email: {
-              label: 'Email',
-              type: 'email',
-            },
-            password: {
-              label: 'Password',
-              type: 'password',
-            },
-            name: { label: 'Name', type: 'text' },
-            image: { label: 'Image', type: 'text', required: false },
-          },
-          authorize: async (credentials) => {
-            const { email, password, name, image } = credentials;
-            if (!email || !password) {
-              return null;
-            }
-            if (typeof email !== 'string' || typeof password !== 'string') {
-              return null;
-            }
-
-            // logic to verify if user exists
-            const user = await adapter.getUserByEmail(email);
-            if (!user) {
-              const newUser = await adapter.createUser({
-                id: crypto.randomUUID(),
-                emailVerified: null,
-                email,
-                name: typeof name === 'string' && name.length > 0 ? name : undefined,
-                image: typeof image === 'string' && image.length > 0 ? image : undefined,
-              });
-              await adapter.linkAccount({
-                extraData: {
-                  password: await hash(password),
-                },
-                type: 'credentials',
-                userId: newUser.id,
-                providerAccountId: newUser.id,
-                provider: 'credentials',
-              });
-              return newUser;
-            }
-            return null;
-          },
-        }),
       ],
       callbacks: {
         async signIn({ user, account, profile, email, credentials }) {
@@ -328,9 +283,11 @@ app.all('/integrations/:path{.+}', async (c, next) => {
 const loginLimiter = rateLimiter({
   windowMs: 60 * 1000,
   max: 5,
+  keyPrefix: 'login',
   message: 'Too many login attempts. Please wait 1 minute.'
 });
-app.use('/api/auth/signin/credentials', loginLimiter);
+app.use('/api/auth/signin/*', loginLimiter);
+app.use('/api/auth/callback/*', loginLimiter);
 
 // 🤖 M2M Bot Webhook Sub-app
 app.route('/api/webhooks/bot', botWebhook);
@@ -354,12 +311,15 @@ const baseApiLimiter = rateLimiter({
 });
 
 app.use('/api/*', async (c, next) => {
-  const userAgent = c.req.header('user-agent')?.toLowerCase() || '';
-  const apiKey = c.req.header('X-API-Key');
-  
-  // Excepción IPs/UAs de confianza (n8n/QuickBooks) y Webhooks de Bot Autorizados
-  if (userAgent.includes('n8n') || userAgent.includes('intuit') || userAgent.includes('quickbooks') || apiKey) {
-    return next();
+  const isAuthRoute = c.req.path.startsWith('/api/auth/');
+  if (!isAuthRoute) {
+    const userAgent = c.req.header('user-agent')?.toLowerCase() || '';
+    const apiKey = c.req.header('X-API-Key');
+
+    // Excepción IPs/UAs de confianza (n8n/QuickBooks) y Webhooks de Bot Autorizados (nunca en /api/auth/*)
+    if (userAgent.includes('n8n') || userAgent.includes('intuit') || userAgent.includes('quickbooks') || apiKey) {
+      return next();
+    }
   }
   return baseApiLimiter(c, next);
 });

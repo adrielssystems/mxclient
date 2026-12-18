@@ -27,35 +27,36 @@ export async function resolveClientId(request) {
             const data = JSON.parse(decodeURIComponent(impersonateCookie));
             const { payload, signature } = data;
 
-            if (payload && signature && payload.adminId) {
-                const payloadStr = JSON.stringify(payload);
-                const secret = process.env.IMPERSONATION_SIGNING_KEY || "fallback-secret-key-123456";
-                const expectedSignature = crypto.createHmac("sha256", secret).update(payloadStr).digest("hex");
-
-                if (signature === expectedSignature) {
-                    const userRows = await sql`SELECT role FROM auth_users WHERE id = ${payload.adminId}`;
-                    if (userRows[0]?.role === "admin") {
-                        return {
-                            clientId: payload.clientId,
-                            isImpersonating: true,
-                            adminId: payload.adminId,
-                            clientName: payload.clientName
-                        };
-                    }
+            if (payload && typeof signature === "string" && payload.adminId && payload.clientId) {
+                if (typeof payload.exp === "number" && Date.now() > payload.exp) {
+                    console.warn("[Security Alert] Impersonation cookie expired.");
                 } else {
-                    console.warn("[Security Alert] Impersonation cookie signature verification failed (tampered cookie).");
+                    const secret = process.env.IMPERSONATION_SIGNING_KEY;
+                    if (!secret) {
+                        console.error("[Security Alert] IMPERSONATION_SIGNING_KEY is not configured.");
+                    } else {
+                        const payloadStr = JSON.stringify(payload);
+                        const expectedSignature = crypto.createHmac("sha256", secret).update(payloadStr).digest("hex");
+                        const sigBuf = Buffer.from(signature, "hex");
+                        const expBuf = Buffer.from(expectedSignature, "hex");
+
+                        if (sigBuf.length === expBuf.length && sigBuf.length > 0 && crypto.timingSafeEqual(sigBuf, expBuf)) {
+                            const userRows = await sql`SELECT role FROM auth_users WHERE id = ${payload.adminId}`;
+                            if (userRows[0]?.role === "admin") {
+                                return {
+                                    clientId: payload.clientId,
+                                    isImpersonating: true,
+                                    adminId: payload.adminId,
+                                    clientName: payload.clientName
+                                };
+                            }
+                        } else {
+                            console.warn("[Security Alert] Impersonation cookie signature verification failed (tampered cookie).");
+                        }
+                    }
                 }
-            } else if (data.clientId && data.adminId) {
-                // Soporte legacy / desarrollo sin firma
-                const userRows = await sql`SELECT role FROM auth_users WHERE id = ${data.adminId}`;
-                if (userRows[0]?.role === "admin") {
-                    return {
-                        clientId: data.clientId,
-                        isImpersonating: true,
-                        adminId: data.adminId,
-                        clientName: data.clientName
-                    };
-                }
+            } else {
+                console.warn("[Security Alert] Impersonation cookie rejected: missing payload or signature.");
             }
         } catch (e) {
             console.error("Invalid impersonation cookie:", e);

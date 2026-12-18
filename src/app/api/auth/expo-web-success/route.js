@@ -14,13 +14,17 @@ export async function GET(request) {
 		}),
 	]);
 
+	const targetOrigin = process.env.AUTH_URL
+		? new URL(process.env.AUTH_URL).origin
+		: new URL(request.url).origin;
+
 	if (!jwt) {
 		return new Response(
 			`
 			<html>
 				<body>
 					<script>
-						window.parent.postMessage({ type: 'AUTH_ERROR', error: 'Unauthorized' }, '*');
+						window.parent.postMessage({ type: 'AUTH_ERROR', error: 'Unauthorized' }, ${JSON.stringify(targetOrigin)});
 					</script>
 				</body>
 			</html>
@@ -49,7 +53,7 @@ export async function GET(request) {
 		<html>
 			<body>
 				<script>
-					window.parent.postMessage(${JSON.stringify(message)}, '*');
+					window.parent.postMessage(${JSON.stringify(message)}, ${JSON.stringify(targetOrigin)});
 				</script>
 			</body>
 		</html>

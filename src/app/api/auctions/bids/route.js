@@ -1,6 +1,7 @@
 import sql from "@/app/api/utils/sql";
 import auctionsSql from "@/app/api/utils/auctions_sql";
 import { resolveClientId } from "@/app/api/utils/impersonate";
+import { calculateAuctionBuyFee, calculateClientMotorXFee } from "@/app/api/utils/bidFees";
 import { getRequestInfo, logAudit } from "@/utils/auditLogger";
 import { parseUserAgent } from "@/utils/deviceDetector";
 import { logCustomerActivity } from "@/utils/activityLogger";
@@ -72,19 +73,22 @@ export async function POST(request) {
             client_device = null
         } = body;
 
-        if (!vin) {
-            return Response.json({ error: "VIN is required" }, { status: 400 });
+        const cleanVin = String(vin || "").trim().toUpperCase();
+        if (!cleanVin || cleanVin.length < 5 || cleanVin.length > 32) {
+            return Response.json({ error: "Valid VIN is required" }, { status: 400 });
         }
 
         const proposedMaxBid = Number(max_proxy_bid || bid_amount);
-        if (!proposedMaxBid || proposedMaxBid <= 0 || isNaN(proposedMaxBid)) {
+        if (!Number.isFinite(proposedMaxBid) || proposedMaxBid <= 0 || proposedMaxBid > 10000000) {
             return Response.json({ error: "Please enter a valid Maximum Proxy Bid amount." }, { status: 400 });
         }
 
-        const numFreightCost = parseFloat(freight_cost) || 0;
-        const numServiceFee = parseFloat(service_fee) || 0;
-        const numMotorXFee = parseFloat(motorx_fee) || 0;
-        const numTotalLanded = parseFloat(total_landed) || (proposedMaxBid + numFreightCost + numServiceFee + numMotorXFee);
+        const [{ calculatedFee: numServiceFee }, { totalMotorXFee: numMotorXFee }] = await Promise.all([
+            calculateAuctionBuyFee(auction_source, proposedMaxBid),
+            calculateClientMotorXFee(clientId, auction_source),
+        ]);
+        const numFreightCost = Math.max(0, parseFloat(freight_cost) || 0);
+        const numTotalLanded = Math.round((proposedMaxBid + numFreightCost + numServiceFee + numMotorXFee) * 100) / 100;
         const resolvedYear = year ? parseInt(year) : (raw_vehicle_details?.year ? parseInt(raw_vehicle_details.year) : null);
         const resolvedMake = make || raw_vehicle_details?.make || null;
         const resolvedModel = model || raw_vehicle_details?.model || null;
@@ -103,7 +107,7 @@ export async function POST(request) {
             const existingVehicleBids = await tx`
                 SELECT id, client_id, max_proxy_bid, submission_time, status, current_internal_priority
                 FROM auction_proxy_bids
-                WHERE vin = ${vin}
+                WHERE UPPER(TRIM(vin)) = ${cleanVin}
                 FOR UPDATE
             `;
 
@@ -120,7 +124,7 @@ export async function POST(request) {
                             previous_max_bid, new_max_bid, client_id, client_name, client_email,
                             ip_address, user_agent, device_info, request_status, error_reason
                         ) VALUES (
-                            ${vin}, ${lot_number ? String(lot_number) : null}, ${auction_source || 'ADESA'}, 'INCREASE_BID',
+                            ${cleanVin}, ${lot_number ? String(lot_number) : null}, ${auction_source || 'ADESA'}, 'INCREASE_BID',
                             ${ownPreviousBid.max_proxy_bid}, ${proposedMaxBid}, ${clientId}, ${clientUser.name || null}, ${clientUser.email || null},
                             ${clientIp}, ${userAgentHeader || null}, ${JSON.stringify(deviceInfo)}, 'FAILED', ${errorMsg}
                         )
@@ -155,7 +159,7 @@ export async function POST(request) {
                             previous_max_bid, new_max_bid, client_id, client_name, client_email,
                             ip_address, user_agent, device_info, request_status, error_reason
                         ) VALUES (
-                            ${vin}, ${lot_number ? String(lot_number) : null}, ${auction_source || 'ADESA'}, ${ownPreviousBid ? 'INCREASE_BID' : 'PROXY_BID'},
+                            ${cleanVin}, ${lot_number ? String(lot_number) : null}, ${auction_source || 'ADESA'}, ${ownPreviousBid ? 'INCREASE_BID' : 'PROXY_BID'},
                             ${ownPreviousBid?.max_proxy_bid || null}, ${proposedMaxBid}, ${clientId}, ${clientUser.name || null}, ${clientUser.email || null},
                             ${clientIp}, ${userAgentHeader || null}, ${JSON.stringify(deviceInfo)}, 'REJECTED_LOWER_THAN_EXISTING', ${conflictWarning}
                         )
@@ -191,7 +195,7 @@ export async function POST(request) {
                                 previous_max_bid, new_max_bid, client_id, client_name, client_email,
                                 ip_address, user_agent, device_info, request_status, error_reason
                             ) VALUES (
-                                ${vin}, ${lot_number ? String(lot_number) : null}, 'Salvato', ${ownPreviousBid ? 'INCREASE_BID' : 'PROXY_BID'},
+                                ${cleanVin}, ${lot_number ? String(lot_number) : null}, 'Salvato', ${ownPreviousBid ? 'INCREASE_BID' : 'PROXY_BID'},
                                 ${ownPreviousBid?.max_proxy_bid || null}, ${proposedMaxBid}, ${clientId}, ${clientUser.name || null}, ${clientUser.email || null},
                                 ${clientIp}, ${userAgentHeader || null}, ${JSON.stringify(deviceInfo)}, 'SALVATO_REJECTED', ${missingLotErr}
                             )
@@ -237,7 +241,7 @@ export async function POST(request) {
                                     previous_max_bid, new_max_bid, client_id, client_name, client_email,
                                     ip_address, user_agent, device_info, request_status, error_reason
                                 ) VALUES (
-                                    ${vin}, ${String(salvatoLotId)}, 'Salvato', ${ownPreviousBid ? 'INCREASE_BID' : 'PROXY_BID'},
+                                    ${cleanVin}, ${String(salvatoLotId)}, 'Salvato', ${ownPreviousBid ? 'INCREASE_BID' : 'PROXY_BID'},
                                     ${ownPreviousBid?.max_proxy_bid || null}, ${proposedMaxBid}, ${clientId}, ${clientUser.name || null}, ${clientUser.email || null},
                                     ${clientIp}, ${userAgentHeader || null}, ${JSON.stringify(deviceInfo)}, 'SALVATO_REJECTED', ${salvatoErrMsg}
                                 )
@@ -261,7 +265,7 @@ export async function POST(request) {
                 }
             } else if (isAdesa) {
                 adesaLiveResult = await placeAdesaBid({
-                    vin,
+                    vin: cleanVin,
                     maxBidDollars: proposedMaxBid,
                     rawDetails: raw_vehicle_details,
                 });
@@ -275,7 +279,7 @@ export async function POST(request) {
                                 previous_max_bid, new_max_bid, client_id, client_name, client_email,
                                 ip_address, user_agent, device_info, request_status, error_reason
                             ) VALUES (
-                                ${vin}, ${lot_number ? String(lot_number) : null}, 'ADESA', ${ownPreviousBid ? 'INCREASE_BID' : 'PROXY_BID'},
+                                ${cleanVin}, ${lot_number ? String(lot_number) : null}, 'ADESA', ${ownPreviousBid ? 'INCREASE_BID' : 'PROXY_BID'},
                                 ${ownPreviousBid?.max_proxy_bid || null}, ${proposedMaxBid}, ${clientId}, ${clientUser.name || null}, ${clientUser.email || null},
                                 ${clientIp}, ${userAgentHeader || null}, ${JSON.stringify(deviceInfo)}, 'ADESA_REJECTED', ${adesaErrMsg}
                             )
@@ -301,7 +305,7 @@ export async function POST(request) {
                     status = 'MX_OUTBID',
                     lost_reason = 'WON_BY_OTHER_MOTORX_CLIENT',
                     updated_at = NOW()
-                WHERE vin = ${vin} AND client_id != ${clientId}
+                WHERE UPPER(TRIM(vin)) = ${cleanVin} AND client_id != ${clientId}
             `;
 
             // 6. Upsert client's proxy bid as the new internal active bid
@@ -344,7 +348,7 @@ export async function POST(request) {
                     destination_id, destination_port, raw_vehicle_details,
                     submission_time, created_at, updated_at
                 ) VALUES (
-                    ${vin}, ${lot_number ? String(lot_number) : null}, ${auction_source || 'ADESA'}, ${auction_location || null},
+                    ${cleanVin}, ${lot_number ? String(lot_number) : null}, ${auction_source || 'ADESA'}, ${auction_location || null},
                     ${clientId}, ${clientUser.name || null}, ${clientUser.email || null},
                     ${proposedMaxBid}, TRUE, ${resolvedBidStatus},
                     ${sanitizedDestinationId}, ${destination_port || null}, ${JSON.stringify(enrichedRawDetails)},
@@ -376,7 +380,7 @@ export async function POST(request) {
                         previous_max_bid, new_max_bid, client_id, client_name, client_email,
                         ip_address, user_agent, device_info, request_status
                     ) VALUES (
-                        ${activeBid.id}, ${vin}, ${lot_number ? String(lot_number) : null}, ${auction_source || 'ADESA'}, ${actionType},
+                        ${activeBid.id}, ${cleanVin}, ${lot_number ? String(lot_number) : null}, ${auction_source || 'ADESA'}, ${actionType},
                         ${prevAmount || null}, ${proposedMaxBid}, ${clientId}, ${clientUser.name || null}, ${clientUser.email || null},
                         ${clientIp}, ${userAgentHeader || null}, ${JSON.stringify(deviceInfo)}, ${isSalvatoScheduled ? 'SALVATO_SCHEDULED' : (salvatoLiveResult ? 'SALVATO_ACCEPTED' : (adesaLiveResult ? 'ADESA_ACCEPTED' : 'ACCEPTED'))}
                     )
@@ -440,7 +444,6 @@ export async function POST(request) {
                 await sql`ALTER TABLE auction_purchases ADD COLUMN IF NOT EXISTS processed_by_name VARCHAR(120)`;
                 await sql`ALTER TABLE auction_purchases ADD COLUMN IF NOT EXISTS bid_error_message TEXT`;
 
-            const cleanVin = vin.trim().toUpperCase();
             const rawSaleDate =
                 raw_vehicle_details?.auction_end_date ||
                 raw_vehicle_details?.saleDate ||
@@ -567,7 +570,7 @@ export async function POST(request) {
         }
 
         // Log Customer Activity for Admin Auction Monitor
-        const vehicleTitle = `${resolvedYear || ''} ${resolvedMake || ''} ${resolvedModel || ''}`.trim() || vin;
+        const vehicleTitle = `${resolvedYear || ''} ${resolvedMake || ''} ${resolvedModel || ''}`.trim() || cleanVin;
         const thumbUrl = raw_vehicle_details?.primaryImageUrl || raw_vehicle_details?.images?.[0] || raw_vehicle_details?.image || raw_vehicle_details?.thumbnail || null;
         logCustomerActivity({
             request,
@@ -579,7 +582,7 @@ export async function POST(request) {
             account_identifier: clientUser.email || clientUser.id,
             target_type: 'BID',
             target_title: vehicleTitle,
-            vin: vin.trim().toUpperCase(),
+            vin: cleanVin,
             lot_number: lot_number ? String(lot_number).trim() : null,
             thumbnail_url: thumbUrl,
             bid_amount: proposedMaxBid,
@@ -599,9 +602,9 @@ export async function POST(request) {
             userRole: clientUser.role,
             action: 'AUCTION_PROXY_BID_PLACED',
             resourceType: 'AUCTION_BID',
-            resourceId: vin,
+            resourceId: cleanVin,
             details: {
-                vin,
+                vin: cleanVin,
                 max_proxy_bid: proposedMaxBid,
                 lot_number,
                 auction_source
@@ -614,9 +617,8 @@ export async function POST(request) {
         return Response.json(result);
     } catch (err) {
         console.error("[Auction Proxy Bids Error]:", err);
-        return Response.json({ 
-            error: err.message || "Failed to place bid. Please try again.",
-            detail: err.detail || err.hint || err.code || null
+        return Response.json({
+            error: "Failed to place bid. Please try again."
         }, { status: 500 });
     }
 }
@@ -683,7 +685,17 @@ export async function DELETE(request) {
             return Response.json({ error: resolved.error }, { status: resolved.status });
         }
 
-        const { clientId, clientUser } = resolved;
+        const clientId = resolved.clientId;
+        const userRows = await sql`
+            SELECT id, name, email, role
+            FROM auth_users
+            WHERE id = ${clientId}
+            LIMIT 1
+        `;
+        if (userRows.length === 0) {
+            return Response.json({ error: "Client account not found." }, { status: 404 });
+        }
+        const clientUser = userRows[0];
         const { searchParams } = new URL(request.url);
         const bidId = searchParams.get("id");
         const vinParam = searchParams.get("vin");
@@ -788,6 +800,6 @@ export async function DELETE(request) {
         });
     } catch (err) {
         console.error("[Auction Proxy Bids DELETE Error]:", err);
-        return Response.json({ error: err.message || "Failed to cancel bid" }, { status: 500 });
+        return Response.json({ error: "Failed to cancel bid. Please try again." }, { status: 500 });
     }
 }

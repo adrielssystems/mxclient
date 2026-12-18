@@ -23,26 +23,45 @@ export function timingSafeCompare(userInput, secretKey) {
  * Simple In-Memory Rate Limiter Middleware Factory
  */
 const rateLimitMap = new Map();
+const MAX_RATE_LIMIT_ENTRIES = 10000;
+
+function getClientIp(c) {
+  const realIp = c.req.header("x-real-ip")?.trim();
+  if (realIp) return realIp;
+  const forwarded = c.req.header("x-forwarded-for");
+  if (forwarded) {
+    const first = forwarded.split(",")[0]?.trim();
+    if (first) return first;
+  }
+  return "unknown";
+}
 
 export const rateLimiter = (options) => {
-  const { windowMs, max, message } = options;
-  
+  const { windowMs, max, message, keyPrefix = "global" } = options;
+
   return async (c, next) => {
-    const ip = c.req.header("x-forwarded-for") || "unknown";
+    const ip = getClientIp(c);
+    const key = `${keyPrefix}:${ip}`;
     const now = Date.now();
     const windowStart = now - windowMs;
 
-    let userData = rateLimitMap.get(ip) || { requests: [], lastReset: now };
+    if (rateLimitMap.size > MAX_RATE_LIMIT_ENTRIES) {
+      for (const [k, v] of rateLimitMap.entries()) {
+        if (!v.requests.some((ts) => ts > windowStart)) {
+          rateLimitMap.delete(k);
+        }
+      }
+    }
 
-    // Clean up old requests outside the window
-    userData.requests = userData.requests.filter(timestamp => timestamp > windowStart);
+    const userData = rateLimitMap.get(key) || { requests: [], lastReset: now };
+    userData.requests = userData.requests.filter((timestamp) => timestamp > windowStart);
 
     if (userData.requests.length >= max) {
       return c.json({ error: message || "Too many requests" }, 429);
     }
 
     userData.requests.push(now);
-    rateLimitMap.set(ip, userData);
+    rateLimitMap.set(key, userData);
 
     await next();
   };

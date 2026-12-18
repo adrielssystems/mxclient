@@ -1,5 +1,5 @@
-import sql from "@/app/api/utils/sql";
 import { resolveClientId } from "@/app/api/utils/impersonate";
+import { calculateClientMotorXFee } from "@/app/api/utils/bidFees";
 
 export const dynamic = "force-dynamic";
 
@@ -19,43 +19,14 @@ export async function GET(request) {
         const { searchParams } = new URL(request.url);
         const provider = (searchParams.get("provider") || "ADESA").trim();
 
-        // Query client_auction_rules for this client and auction provider
-        let rules = await sql`
-            SELECT * FROM client_auction_rules
-            WHERE client_id = ${clientId} AND auction_provider ILIKE ${provider}
-            LIMIT 1
-        `;
-
-        // If no specific auction rule, check if there's any rule for this client
-        if (rules.length === 0) {
-            rules = await sql`
-                SELECT * FROM client_auction_rules
-                WHERE client_id = ${clientId}
-                ORDER BY created_at DESC
-                LIMIT 1
-            `;
-        }
-
-        const rule = rules[0] || null;
-
-        const brokerFee = rule ? parseFloat(rule.broker_fee) || 0 : 0;
-        const wireFee = rule ? parseFloat(rule.wire_fee) || 0 : 0;
-        const markupFee = rule ? parseFloat(rule.client_markup_fee) || 0 : 0;
-        const gateFee = rule ? parseFloat(rule.gate_fee) || 0 : 0;
-
-        const totalMotorXFee = brokerFee + wireFee + markupFee + gateFee;
+        const result = await calculateClientMotorXFee(clientId, provider);
 
         return Response.json({
             client_id: clientId,
-            provider,
-            has_rule: !!rule,
-            fees: {
-                broker_fee: brokerFee,
-                wire_fee: wireFee,
-                client_markup_fee: markupFee,
-                gate_fee: gateFee
-            },
-            total_motorx_fee: totalMotorXFee
+            provider: result.provider,
+            has_rule: result.hasRule,
+            fees: result.fees,
+            total_motorx_fee: result.totalMotorXFee
         });
     } catch (err) {
         console.error("GET /api/client/op-rules Error:", err);
