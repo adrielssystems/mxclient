@@ -298,6 +298,15 @@ export async function POST(request) {
             }
 
             // 5. Client's bid is higher than all other Motor X clients!
+            // Capture previously winning Motor X clients before demoting to MX_OUTBID
+            const demotedClients = existingVehicleBids
+                .filter((b) => b.client_id !== clientId && ['WINNING', 'SCHEDULED'].includes(String(b.status || '').toUpperCase()))
+                .map((b) => ({
+                    clientId: b.client_id,
+                    previousMaxBid: Number(b.max_proxy_bid || 0),
+                    bidId: b.id,
+                }));
+
             // Demote any previously WINNING Motor X client for this vehicle to MX_OUTBID
             await tx`
                 UPDATE auction_proxy_bids
@@ -406,6 +415,7 @@ export async function POST(request) {
                 scheduled: isSalvatoScheduled,
                 actionType,
                 bid: activeBid,
+                demotedClients,
                 salvatoLive: salvatoLiveResult ? {
                     scheduled: isSalvatoScheduled,
                     environment: salvatoLiveResult.environment,
@@ -554,6 +564,54 @@ export async function POST(request) {
             `;
         } catch (syncErr) {
             console.error("[Auction Purchases Sync Error]:", syncErr);
+        }
+
+        if (process.env.BOT_API_KEY) {
+            const adminBaseUrl = (process.env.ADMIN_API_URL || process.env.APPMX_INTERNAL_URL || 'https://app.motorxcars.com').replace(/\/$/, '');
+            const vehicleTitleForWa = `${resolvedYear || ''} ${resolvedMake || ''} ${resolvedModel || ''}`.trim() || cleanVin;
+            const resolvedLotForWa = lot_number ? String(lot_number).trim() : (result.salvatoLive?.lotId || '');
+
+            if (Array.isArray(result.demotedClients)) {
+                for (const demoted of result.demotedClients) {
+                    fetch(`${adminBaseUrl}/api/jobs/whatsapp-outbid`, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'x-bot-api-key': process.env.BOT_API_KEY,
+                        },
+                        body: JSON.stringify({
+                            clientId: demoted.clientId,
+                            vin: cleanVin,
+                            vehicle: vehicleTitleForWa,
+                            lot: resolvedLotForWa,
+                            yourBid: demoted.previousMaxBid,
+                            currentBid: proposedMaxBid,
+                            idempotencyKey: `outbid:${cleanVin}:${demoted.clientId}:${result.bid?.id || Date.now()}`,
+                            auctionEnded: false,
+                        }),
+                    }).catch(() => {});
+                }
+            }
+
+            if (result.bid?.status === 'OUTBID') {
+                fetch(`${adminBaseUrl}/api/jobs/whatsapp-outbid`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'x-bot-api-key': process.env.BOT_API_KEY,
+                    },
+                    body: JSON.stringify({
+                        clientId: clientUser.id,
+                        vin: cleanVin,
+                        vehicle: vehicleTitleForWa,
+                        lot: resolvedLotForWa,
+                        yourBid: proposedMaxBid,
+                        currentBid: result.salvatoLive?.currentPrice ?? proposedMaxBid,
+                        idempotencyKey: `outbid:${cleanVin}:${clientUser.id}:${result.bid?.id || Date.now()}`,
+                        auctionEnded: false,
+                    }),
+                }).catch(() => {});
+            }
         }
 
         if (syncedPurchaseId && process.env.BOT_API_KEY) {
