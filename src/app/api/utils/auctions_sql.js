@@ -1,6 +1,6 @@
 import postgres from 'postgres';
 
-const auctionsSql = postgres(process.env.AUCTIONS_DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/motorx_auctions_db?sslmode=disable', {
+const auctionsSql = postgres(process.env.AUCTIONS_DATABASE_URL || '', {
   ssl: process.env.AUCTIONS_DATABASE_URL?.includes('sslmode=disable') ? false : (process.env.AUCTIONS_DATABASE_URL?.includes('localhost') ? false : 'require'),
 });
 
