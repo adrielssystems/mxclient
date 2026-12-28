@@ -19,7 +19,7 @@ import { getHTMLForErrorPage } from './get-html-for-error-page';
 import { isAuthAction } from './is-auth-action';
 import { API_BASENAME, api } from './route-builder';
 import botWebhook from './bot-webhook';
-import { rateLimiter } from '../src/app/api/utils/security';
+import { rateLimiter, checkLoginLockout, recordFailedLogin, clearFailedLogins } from '../src/app/api/utils/security';
 
 const als = new AsyncLocalStorage<{ requestId: string }>();
 
@@ -134,11 +134,15 @@ for (const method of ['post', 'put', 'patch'] as const) {
   );
 }
 
-if (process.env.AUTH_SECRET) {
-  app.use(
-    '*',
-    initAuthConfig((c) => ({
-      secret: process.env.AUTH_SECRET,
+const authSecret = process.env.AUTH_SECRET;
+if (!authSecret) {
+  throw new Error('CRITICAL: AUTH_SECRET environment variable is required.');
+}
+
+app.use(
+  '*',
+  initAuthConfig((c) => ({
+    secret: authSecret,
       basePath: '/api/auth',
       trustHost: true,
       pages: {
@@ -186,40 +190,61 @@ if (process.env.AUTH_SECRET) {
               return null;
             }
 
+            const normalizedEmail = email.trim().toLowerCase();
+            const lockout = checkLoginLockout(normalizedEmail);
+            if (lockout.locked) {
+              console.warn('[Auth Lockout] Account temporarily locked due to failed attempts:', normalizedEmail);
+              return null;
+            }
+
             // logic to verify if user exists
-            console.log('Attempting login for:', email);
+            console.log('Attempting login for:', normalizedEmail);
             const user = await adapter.getUserByEmail(email);
             if (!user) {
-              console.log('[Auth Error] User not found in DB:', email);
+              recordFailedLogin(normalizedEmail);
+              console.log('[Auth Error] User not found in DB:', normalizedEmail);
               return null;
             }
             console.log('[Auth Debug] User found:', { email: user.email, status: (user as any).status, role: (user as any).role });
 
             // Account status check
-            if ((user as any).status === 'inactive') {
-              console.log('[Auth Error] Account is inactive:', email);
+            if ((user as any).status === 'inactive' || (user as any).is_active === false) {
+              recordFailedLogin(normalizedEmail);
+              console.log('[Auth Error] Account is inactive:', normalizedEmail);
               return null; 
+            }
+
+            // Client portal role enforcement on backend
+            const role = ((user as any).role || '').toLowerCase();
+            if (!['client', 'main_client', 'sub_client'].includes(role)) {
+              recordFailedLogin(normalizedEmail);
+              console.log('[Auth Error] Non-client role rejected in MXCLIENT:', normalizedEmail, role);
+              return null;
             }
 
             const matchingAccount = user.accounts.find(
               (account) => account.provider === 'credentials'
             );
             if (!matchingAccount) {
-              console.log('[Auth Error] No credentials account linked for:', email);
+              recordFailedLogin(normalizedEmail);
+              console.log('[Auth Error] No credentials account linked for:', normalizedEmail);
               return null;
             }
             const accountPassword = matchingAccount?.password;
             if (!accountPassword) {
-              console.log('[Auth Error] No password found for account:', email);
+              recordFailedLogin(normalizedEmail);
+              console.log('[Auth Error] No password found for account:', normalizedEmail);
               return null;
             }
 
             const isValid = await verify(accountPassword, password);
             if (!isValid) {
-              console.log('[Auth Error] Password verification failed for:', email);
+              recordFailedLogin(normalizedEmail);
+              console.log('[Auth Error] Password verification failed for:', normalizedEmail);
               return null;
             }
-            console.log('[Auth Success] Login successful for:', email);
+            clearFailedLogins(normalizedEmail);
+            console.log('[Auth Success] Login successful for:', normalizedEmail);
 
             // return user object with the their profile data
             return user;
@@ -257,7 +282,6 @@ if (process.env.AUTH_SECRET) {
       },
     }))
   );
-}
 app.all('/integrations/:path{.+}', async (c, next) => {
   const queryParams = c.req.query();
   const url = `${process.env.NEXT_PUBLIC_CREATE_BASE_URL ?? 'https://www.create.xyz'}/integrations/${c.req.param('path')}${Object.keys(queryParams).length > 0 ? `?${new URLSearchParams(queryParams).toString()}` : ''}`;
